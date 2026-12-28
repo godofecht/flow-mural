@@ -58,7 +58,7 @@ export function theme_face() -> i32 {
     return th_face
 }
 
-function ui_id(kind: i32, x: f64, y: f64) -> i32 {
+export function ui_id(kind: i32, x: f64, y: f64) -> i32 {
     let h: i32 = kind * 7919 + ((x * 4.0) as i32) * 31337 + ((y * 4.0) as i32) * 6151
     if h == 0 {
         return 1
@@ -67,7 +67,7 @@ function ui_id(kind: i32, x: f64, y: f64) -> i32 {
 }
 
 # 0 idle, 1 pressed in this frame, 2 held, 3 let go in this frame.
-function ui_press(s: ptr<Sketch>, id: i32, inside: bool) -> i32 {
+export function ui_press(s: ptr<Sketch>, id: i32, inside: bool) -> i32 {
     if s.ui_active == 0 and inside and s.mouse_pressed {
         s.ui_active = id
         return 1
@@ -82,7 +82,7 @@ function ui_press(s: ptr<Sketch>, id: i32, inside: bool) -> i32 {
     return 0
 }
 
-function ui_double(s: ptr<Sketch>, id: i32) -> bool {
+export function ui_double(s: ptr<Sketch>, id: i32) -> bool {
     let twice: bool = s.ui_click_id == id and s.time - s.ui_click_time < 0.35
     s.ui_click_id = id
     s.ui_click_time = s.time
@@ -92,7 +92,7 @@ function ui_double(s: ptr<Sketch>, id: i32) -> bool {
     return twice
 }
 
-function clamp01(v: f64) -> f64 {
+export function clamp01(v: f64) -> f64 {
     if v < 0.0 {
         return 0.0
     }
@@ -102,7 +102,7 @@ function clamp01(v: f64) -> f64 {
     return v
 }
 
-function decimals_for(lo: f64, hi: f64) -> i32 {
+export function decimals_for(lo: f64, hi: f64) -> i32 {
     let span: f64 = hi - lo
     if span >= 100.0 {
         return 0

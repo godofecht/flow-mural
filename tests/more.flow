@@ -1,0 +1,288 @@
+# Checks for layers, shadows, hit testing and the second set of controls.
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step }
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, background, erase_all, fill, fill_a, no_stroke, translate, rotate, opacity, fill_rule }
+import mural.shapes { rect, circle, star, begin_path, move_to, line_to, close_path, end_path }
+import mural.layer { layer_begin, layer_end, layer_end_with, layer_end_shadow }
+import mural.blend { BLEND_NORMAL, BLEND_MULTIPLY }
+import mural.hit { hit }
+import mural.raster { FILL_EVENODD }
+import mural.fx { blur }
+import mural.controls { checkbox, choice, tabs, stepper, fader, number_box, progress, names_count, names_at }
+
+extern {
+    function strcmp(a: string, b: string) -> i32
+}
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+function green(v: u32) -> i32 {
+    return ((v >> 8) & 255) as i32
+}
+
+function alpha(v: u32) -> i32 {
+    return ((v >> 24) & 255) as i32
+}
+
+function near(a: i32, b: i32, tol: i32) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+test "a layer fades two shapes as one" {
+    let mut cv: Canvas = canvas_new(100, 60, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.layer_begin()
+    c.rect(10.0, 10.0, 40.0, 40.0)
+    c.rect(30.0, 10.0, 40.0, 40.0)
+    # Nothing reaches the picture before the end.
+    c.layer_end_with(0.5, BLEND_NORMAL)
+    expect near(red(pixel(c, 20, 30)), 128, 2)
+    # The overlap is as light as the rest.
+    expect near(red(pixel(c, 40, 30)), 128, 2)
+    expect red(pixel(c, 80, 30)) == 0
+    # Without a layer the overlap shows.
+    c.background(0x000000)
+    c.fill_a(0xffffff, 0.5)
+    c.rect(10.0, 10.0, 40.0, 40.0)
+    c.rect(30.0, 10.0, 40.0, 40.0)
+    expect near(red(pixel(c, 40, 30)), 191, 2)
+    canvas_free(c)
+}
+
+test "a layer holds its drawing back until it ends, and layers nest" {
+    let mut cv: Canvas = canvas_new(60, 60, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    c.layer_begin()
+    c.fill(0xff0000)
+    c.rect(0.0, 0.0, 60.0, 60.0)
+    c.layer_begin()
+    c.fill(0x00ff00)
+    c.rect(20.0, 20.0, 20.0, 20.0)
+    c.layer_end_with(0.5, BLEND_NORMAL)
+    c.layer_end()
+    expect red(pixel(c, 5, 5)) == 255
+    expect near(red(pixel(c, 30, 30)), 128, 2) and near(green(pixel(c, 30, 30)), 128, 2)
+    canvas_free(c)
+}
+
+test "a layer can multiply onto the picture" {
+    let mut cv: Canvas = canvas_new(40, 40, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x808080)
+    c.no_stroke()
+    c.layer_begin()
+    c.fill(0x808080)
+    c.rect(10.0, 10.0, 20.0, 20.0)
+    c.layer_end_with(1.0, BLEND_MULTIPLY)
+    expect near(red(pixel(c, 20, 20)), 64, 2)
+    expect red(pixel(c, 2, 2)) == 128
+    canvas_free(c)
+}
+
+test "an effect in a layer changes the layer alone" {
+    let mut cv: Canvas = canvas_new(100, 60, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.rect(0.0, 0.0, 20.0, 60.0)
+    c.layer_begin()
+    c.fill(0x00ff00)
+    c.rect(60.0, 20.0, 20.0, 20.0)
+    c.blur(6.0)
+    c.layer_end()
+    # The red bar keeps its hard edge. The green square is soft.
+    expect red(pixel(c, 19, 30)) == 255 and red(pixel(c, 21, 30)) == 0
+    expect green(pixel(c, 57, 30)) > 0 and green(pixel(c, 57, 30)) < 255
+    canvas_free(c)
+}
+
+test "a shadow lies behind the layer, moved and soft" {
+    let mut cv: Canvas = canvas_new(120, 120, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0xffffff)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.layer_begin()
+    c.rect(30.0, 30.0, 40.0, 40.0)
+    c.layer_end_shadow(10.0, 10.0, 4.0, 0x000000, 0.5)
+    # The shape is on top and whole.
+    expect red(pixel(c, 50, 50)) == 255 and green(pixel(c, 50, 50)) == 0
+    # Below and right of it the paper is darker by half.
+    expect near(red(pixel(c, 75, 60)), 128, 6) and near(green(pixel(c, 75, 60)), 128, 6)
+    # Above and left there is no shadow.
+    expect red(pixel(c, 25, 40)) == 255 and green(pixel(c, 25, 40)) == 255
+    # Its edge is soft.
+    let edge: i32 = green(pixel(c, 80, 60))
+    expect edge > 130 and edge < 250
+    canvas_free(c)
+}
+
+test "a point is in a shape or out of it" {
+    let mut cv: Canvas = canvas_new(200, 200, 2.0)
+    let c: ptr<Canvas> = &cv
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.circle(100.0, 100.0, 40.0)
+    expect c.hit(100.0, 100.0)
+    expect c.hit(128.0, 128.0)
+    expect not c.hit(130.0, 130.0)
+    c.star(100.0, 100.0, 20.0, 60.0, 5, -1.5707963267948966)
+    expect c.hit(100.0, 45.0)
+    # Between two points of the star.
+    expect not c.hit(140.0, 60.0)
+    canvas_free(c)
+}
+
+test "a hit follows the transform and the fill rule" {
+    let mut cv: Canvas = canvas_new(200, 200, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.translate(100.0, 100.0)
+    c.rotate(0.7853981633974483)
+    c.rect(-30.0, -30.0, 60.0, 60.0)
+    # A square turned by an eighth is a diamond: its corner is 42 from the middle.
+    expect c.hit(100.0, 60.0)
+    expect not c.hit(125.0, 75.0)
+    c.fill_rule(FILL_EVENODD)
+    c.begin_path()
+    c.move_to(-40.0, -40.0)
+    c.line_to(40.0, -40.0)
+    c.line_to(40.0, 40.0)
+    c.line_to(-40.0, 40.0)
+    c.close_path()
+    c.move_to(-10.0, -10.0)
+    c.line_to(10.0, -10.0)
+    c.line_to(10.0, 10.0)
+    c.line_to(-10.0, 10.0)
+    c.close_path()
+    c.end_path()
+    # The hole in the middle is out.
+    expect not c.hit(100.0, 100.0)
+    expect c.hit(100.0, 70.0)
+    canvas_free(c)
+}
+
+test "a list of names" {
+    expect names_count("Sine|Saw|Square") == 3
+    expect names_count("One") == 1
+    expect names_count("") == 0
+    expect strcmp(names_at("Sine|Saw|Square", 1), "Saw") == 0
+    expect strcmp(names_at("Sine|Saw|Square", 2), "Square") == 0
+    expect strcmp(names_at("Sine|Saw|Square", 7), "") == 0
+}
+
+# One click at x, y: the pointer goes down for two frames and up again. `which` names the control.
+function click(s: ptr<Sketch>, x: f64, y: f64, which: i32, on: ptr<bool>, index: ptr<i32>, t: ptr<f64>) -> i32 {
+    let mut changes: i32 = 0
+    for i in 0 to 5 {
+        sketch_step(s, t[0], x, y, i == 1 or i == 2, 0.0)
+        t[0] = t[0] + 0.5
+        let mut changed: bool = false
+        if which == 0 {
+            changed = s.checkbox("Loop", on, 20.0, 20.0)
+        } elif which == 1 {
+            changed = s.choice("Sine|Saw|Square", index, 20.0, 20.0, 240.0)
+        } elif which == 2 {
+            changed = s.tabs("One|Two", index, 20.0, 20.0, 200.0)
+        } else {
+            changed = s.stepper("Voices", index, 1, 3, 20.0, 20.0)
+        }
+        if changed {
+            changes = changes + 1
+        }
+    }
+    return changes
+}
+
+test "a checkbox flips once for a click" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let mut on: bool = false
+    let mut k: i32 = 0
+    let mut t: f64 = 0.0
+    expect click(&s, 28.0, 28.0, 0, &on, &k, &t) == 1
+    expect on
+    expect click(&s, 200.0, 28.0, 0, &on, &k, &t) == 0
+    expect on
+    sketch_free(&s)
+}
+
+test "a choice and tabs take the name that is clicked" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let mut on: bool = false
+    let mut k: i32 = 0
+    let mut t: f64 = 0.0
+    expect click(&s, 20.0 + 200.0, 30.0, 1, &on, &k, &t) == 1
+    expect k == 2
+    expect click(&s, 20.0 + 100.0, 30.0, 1, &on, &k, &t) == 1
+    expect k == 1
+    expect click(&s, 20.0 + 100.0, 30.0, 1, &on, &k, &t) == 0
+    let mut tab: i32 = 0
+    expect click(&s, 20.0 + 150.0, 30.0, 2, &on, &tab, &t) == 1
+    expect tab == 1
+    sketch_free(&s)
+}
+
+test "a stepper counts up and down and stops at its ends" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let mut on: bool = false
+    let mut v: i32 = 2
+    let mut t: f64 = 0.0
+    expect click(&s, 20.0 + 84.0, 46.0, 3, &on, &v, &t) == 1
+    expect v == 3
+    expect click(&s, 20.0 + 84.0, 46.0, 3, &on, &v, &t) == 0
+    expect v == 3
+    expect click(&s, 20.0 + 12.0, 46.0, 3, &on, &v, &t) == 1
+    expect click(&s, 20.0 + 12.0, 46.0, 3, &on, &v, &t) == 1
+    expect v == 1
+    expect click(&s, 20.0 + 12.0, 46.0, 3, &on, &v, &t) == 0
+    sketch_free(&s)
+}
+
+test "a fader rises when dragged up and a number box follows a drag" {
+    let mut s: Sketch = sketch_new(300, 300, 1.0)
+    let mut v: f64 = 0.0
+    sketch_step(&s, 0.0, 50.0, 220.0, false, 0.0)
+    s.fader("Vol", &v, 0.0, 1.0, 0.7, 50.0, 20.0, 200.0)
+    sketch_step(&s, 0.1, 50.0, 220.0, true, 0.0)
+    s.fader("Vol", &v, 0.0, 1.0, 0.7, 50.0, 20.0, 200.0)
+    expect v == 0.0
+    sketch_step(&s, 0.2, 50.0, 70.0, true, 0.0)
+    expect s.fader("Vol", &v, 0.0, 1.0, 0.7, 50.0, 20.0, 200.0)
+    expect v > 0.74 and v < 0.76
+    sketch_step(&s, 0.3, 50.0, -500.0, true, 0.0)
+    s.fader("Vol", &v, 0.0, 1.0, 0.7, 50.0, 20.0, 200.0)
+    expect v == 1.0
+    sketch_step(&s, 0.4, 50.0, -500.0, false, 0.0)
+    s.fader("Vol", &v, 0.0, 1.0, 0.7, 50.0, 20.0, 200.0)
+
+    let mut n: f64 = 10.0
+    sketch_step(&s, 1.0, 150.0, 40.0, false, 0.0)
+    s.number_box("Rate", &n, 0.0, 100.0, 10.0, 120.0, 20.0, 80.0)
+    sketch_step(&s, 1.1, 150.0, 40.0, true, 0.0)
+    s.number_box("Rate", &n, 0.0, 100.0, 10.0, 120.0, 20.0, 80.0)
+    sketch_step(&s, 1.2, 150.0, 0.0, true, 0.0)
+    expect s.number_box("Rate", &n, 0.0, 100.0, 10.0, 120.0, 20.0, 80.0)
+    # 40 points up of a reach of 200 is a fifth of the range.
+    expect n > 29.9 and n < 30.1
+    sketch_free(&s)
+}
+
+test "a progress bar fills by its amount" {
+    let mut s: Sketch = sketch_new(300, 40, 1.0)
+    let c: ptr<Canvas> = &s.c
+    sketch_step(&s, 0.0, 0.0, 0.0, false, 0.0)
+    c.background(0x000000)
+    s.progress(0.5, 20.0, 10.0, 200.0)
+    # The accent has much red and the track little.
+    expect red(pixel(c, 60, 13)) > 200
+    expect red(pixel(c, 180, 13)) < 120
+    sketch_free(&s)
+}

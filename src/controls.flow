@@ -1,0 +1,314 @@
+# @module mural.controls
+# More controls, in the same style as mural.widgets: checkbox, choice, tabs, stepper, fader,
+# number box and progress bar. Each call draws the control and handles the pointer for it, and
+# returns true in the frame where the value changed. The value lives in your own variable.
+#
+#     s.choice("Sine|Saw|Square", &shape, 24.0, 60.0, 240.0)
+#
+# A list of names is one string with | between the names.
+
+import .sketch { Sketch, hover, key_down, K_SHIFT }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width, line_cap, line_join }
+import .stroke { CAP_ROUND, JOIN_ROUND }
+import .shapes { rect, round_rect, circle, line, triangle, begin_path, move_to, line_to, end_path }
+import .text { text, text_size, text_font, text_align, text_baseline, num, ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, BASE_MIDDLE, BASE_LINE }
+import .font { FONT_REGULAR, FONT_BOLD }
+import .widgets { ui_id, ui_press, ui_double, clamp01, decimals_for, theme_accent, theme_ink, theme_track, theme_face }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function strlen(s: string) -> i64
+}
+
+# How many names a list holds.
+export function names_count(list: string) -> i32 {
+    let p: ptr<u8> = list as ptr<u8>
+    let n: i32 = strlen(list) as i32
+    if n == 0 {
+        return 0
+    }
+    let mut count: i32 = 1
+    for i in 0 to n {
+        if (p[i] as i32) == 124 {
+            count = count + 1
+        }
+    }
+    return count
+}
+
+let mut name_ring: ptr<u8> = null
+let mut name_slot: i32 = 0
+
+# Name number k of a list, from 0. The text stays good for the next 15 calls.
+export function names_at(list: string, k: i32) -> string {
+    if name_ring == null {
+        name_ring = calloc(16 * 64, 1) as ptr<u8>
+    }
+    let out: ptr<u8> = &name_ring[name_slot * 64]
+    name_slot = (name_slot + 1) % 16
+    let p: ptr<u8> = list as ptr<u8>
+    let n: i32 = strlen(list) as i32
+    let mut part: i32 = 0
+    let mut o: i32 = 0
+    for i in 0 to n {
+        if (p[i] as i32) == 124 {
+            part = part + 1
+        } elif part == k and o < 62 {
+            out[o] = p[i]
+            o = o + 1
+        }
+    }
+    out[o] = 0
+    return out as string
+}
+
+function label_style(c: ptr<Canvas>, size: f64) -> void {
+    c.no_stroke()
+    c.text_font(FONT_REGULAR)
+    c.text_size(size)
+    c.text_baseline(BASE_MIDDLE)
+    c.text_align(ALIGN_LEFT)
+}
+
+# A box with a tick and its label to the right.
+export function checkbox(s: ptr<Sketch>, label: string, on: ptr<bool>, x: f64, y: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(11, x, y)
+    let inside: bool = s.hover(x, y, 18.0, 18.0)
+    let state: i32 = ui_press(s, id, inside)
+    let mut changed: bool = false
+    if state == 3 and inside {
+        on[0] = not on[0]
+        changed = true
+    }
+    c.save()
+    c.no_stroke()
+    if on[0] {
+        c.fill(theme_accent())
+    } else {
+        c.fill(theme_track())
+    }
+    c.round_rect(x, y, 18.0, 18.0, 4.0)
+    if on[0] {
+        c.no_fill()
+        c.stroke(theme_ink())
+        c.stroke_width(2.0)
+        c.line_cap(CAP_ROUND)
+        c.line_join(JOIN_ROUND)
+        c.begin_path()
+        c.move_to(x + 4.5, y + 9.5)
+        c.line_to(x + 7.8, y + 12.8)
+        c.line_to(x + 13.5, y + 5.5)
+        c.end_path()
+    }
+    label_style(c, 12.0)
+    c.fill_a(theme_ink(), 0.85)
+    c.text(label, x + 26.0, y + 9.0)
+    c.restore()
+    return changed
+}
+
+# One of several names in a row of width w. `index` is the chosen one, from 0. `kind` 12 draws
+# joined segments and 13 draws tabs with a line under the chosen one.
+function pick(s: ptr<Sketch>, names: string, index: ptr<i32>, x: f64, y: f64, w: f64, kind: i32) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let n: i32 = names_count(names)
+    if n <= 0 {
+        return false
+    }
+    let h: f64 = 26.0
+    let cell: f64 = w / (n as f64)
+    let id: i32 = ui_id(kind, x, y)
+    let inside: bool = s.hover(x, y, w, h)
+    let state: i32 = ui_press(s, id, inside)
+    let before: i32 = index[0]
+    if state == 3 and inside {
+        let mut k: i32 = ((s.mouse_x - x) / cell) as i32
+        if k < 0 {
+            k = 0
+        }
+        if k > n - 1 {
+            k = n - 1
+        }
+        index[0] = k
+    }
+    c.save()
+    c.no_stroke()
+    if kind == 12 {
+        c.fill(theme_track())
+        c.round_rect(x, y, w, h, 7.0)
+        c.fill(theme_accent())
+        c.round_rect(x + cell * (index[0] as f64) + 2.0, y + 2.0, cell - 4.0, h - 4.0, 5.0)
+    } else {
+        c.fill(theme_track())
+        c.rect(x, y + h - 1.0, w, 1.0)
+        c.fill(theme_accent())
+        c.rect(x + cell * (index[0] as f64), y + h - 2.0, cell, 2.0)
+    }
+    label_style(c, 12.0)
+    c.text_align(ALIGN_CENTER)
+    for k in 0 to n {
+        if k == index[0] {
+            c.fill(theme_ink())
+        } else {
+            c.fill_a(theme_ink(), 0.6)
+        }
+        c.text(names_at(names, k), x + cell * ((k as f64) + 0.5), y + h * 0.5)
+    }
+    c.restore()
+    return index[0] != before
+}
+
+# One of several names as joined segments, such as "Sine|Saw|Square".
+export function choice(s: ptr<Sketch>, names: string, index: ptr<i32>, x: f64, y: f64, w: f64) -> bool {
+    return pick(s, names, index, x, y, w, 12)
+}
+
+# One of several names as tabs with a line under the chosen one.
+export function tabs(s: ptr<Sketch>, names: string, index: ptr<i32>, x: f64, y: f64, w: f64) -> bool {
+    return pick(s, names, index, x, y, w, 13)
+}
+
+# A whole number with a minus and a plus button, and its label above.
+export function stepper(s: ptr<Sketch>, label: string, value: ptr<i32>, lo: i32, hi: i32, x: f64, y: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let before: i32 = value[0]
+    let by: f64 = y + 14.0
+    let down: i32 = ui_press(s, ui_id(14, x, y), s.hover(x, by, 24.0, 24.0))
+    let up: i32 = ui_press(s, ui_id(15, x, y), s.hover(x + 72.0, by, 24.0, 24.0))
+    if down == 3 and s.hover(x, by, 24.0, 24.0) {
+        value[0] = value[0] - 1
+    }
+    if up == 3 and s.hover(x + 72.0, by, 24.0, 24.0) {
+        value[0] = value[0] + 1
+    }
+    if value[0] < lo {
+        value[0] = lo
+    }
+    if value[0] > hi {
+        value[0] = hi
+    }
+    c.save()
+    label_style(c, 11.0)
+    c.text_baseline(BASE_LINE)
+    c.fill_a(theme_ink(), 0.7)
+    c.text(label, x, y + 8.0)
+    c.fill(theme_track())
+    c.round_rect(x, by, 24.0, 24.0, 6.0)
+    c.round_rect(x + 72.0, by, 24.0, 24.0, 6.0)
+    c.fill(theme_ink())
+    c.rect(x + 7.0, by + 11.0, 10.0, 2.0)
+    c.rect(x + 79.0, by + 11.0, 10.0, 2.0)
+    c.rect(x + 83.0, by + 7.0, 2.0, 10.0)
+    c.text_baseline(BASE_MIDDLE)
+    c.text_align(ALIGN_CENTER)
+    c.text_size(13.0)
+    c.text(num(value[0] as f64, 0), x + 48.0, by + 12.0)
+    c.restore()
+    return value[0] != before
+}
+
+# An upright slider of height h, as on a mixer, with its label below. `start` is the value a
+# double-click returns to.
+export function fader(s: ptr<Sketch>, label: string, value: ptr<f64>, lo: f64, hi: f64, start: f64, x: f64, y: f64, h: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(16, x, y)
+    let inside: bool = s.hover(x - 12.0, y - 6.0, 24.0, h + 12.0)
+    let before: f64 = value[0]
+    let mut n: f64 = clamp01((value[0] - lo) / (hi - lo))
+    let state: i32 = ui_press(s, id, inside)
+    if state == 1 and ui_double(s, id) {
+        n = clamp01((start - lo) / (hi - lo))
+        s.ui_active = 0
+    } elif state == 1 or state == 2 {
+        n = clamp01(1.0 - (s.mouse_y - y) / h)
+    }
+    value[0] = lo + (hi - lo) * n
+    let ky: f64 = y + h * (1.0 - n)
+    c.save()
+    c.no_stroke()
+    c.fill(theme_track())
+    c.round_rect(x - 2.0, y, 4.0, h, 2.0)
+    c.fill(theme_accent())
+    c.round_rect(x - 2.0, ky, 4.0, y + h - ky, 2.0)
+    c.fill(theme_ink())
+    c.round_rect(x - 11.0, ky - 6.0, 22.0, 12.0, 3.0)
+    c.fill(theme_face())
+    c.rect(x - 7.0, ky - 0.5, 14.0, 1.0)
+    label_style(c, 11.0)
+    c.text_align(ALIGN_CENTER)
+    c.text_baseline(BASE_LINE)
+    c.fill_a(theme_ink(), 0.7)
+    c.text(label, x, y + h + 20.0)
+    c.restore()
+    return value[0] != before
+}
+
+# A number in a box. Drag up or down to change it, hold Shift for fine steps, and double-click
+# to go back to the start value.
+export function number_box(s: ptr<Sketch>, label: string, value: ptr<f64>, lo: f64, hi: f64, start: f64, x: f64, y: f64, w: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(17, x, y)
+    let by: f64 = y + 14.0
+    let inside: bool = s.hover(x, by, w, 24.0)
+    let before: f64 = value[0]
+    let state: i32 = ui_press(s, id, inside)
+    if state == 1 {
+        if ui_double(s, id) {
+            value[0] = start
+            s.ui_active = 0
+        } else {
+            s.ui_from = s.mouse_y
+            s.ui_value = value[0]
+        }
+    } elif state == 2 {
+        let mut reach: f64 = 200.0
+        if s.key_down(K_SHIFT) {
+            reach = 2000.0
+        }
+        value[0] = s.ui_value + (s.ui_from - s.mouse_y) / reach * (hi - lo)
+    }
+    if value[0] < lo {
+        value[0] = lo
+    }
+    if value[0] > hi {
+        value[0] = hi
+    }
+    c.save()
+    label_style(c, 11.0)
+    c.text_baseline(BASE_LINE)
+    c.fill_a(theme_ink(), 0.7)
+    c.text(label, x, y + 8.0)
+    c.fill(theme_track())
+    c.round_rect(x, by, w, 24.0, 6.0)
+    if state == 2 or inside {
+        c.fill_a(theme_accent(), 0.25)
+        c.round_rect(x, by, w, 24.0, 6.0)
+    }
+    c.fill(theme_ink())
+    c.text_baseline(BASE_MIDDLE)
+    c.text_align(ALIGN_CENTER)
+    c.text_size(13.0)
+    c.text(num(value[0], decimals_for(lo, hi)), x + w * 0.5, by + 12.0)
+    c.restore()
+    return value[0] != before
+}
+
+# A bar that shows how far something is, from 0 to 1. It takes no pointer.
+export function progress(s: ptr<Sketch>, amount: f64, x: f64, y: f64, w: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    let n: f64 = clamp01(amount)
+    c.save()
+    c.no_stroke()
+    c.fill(theme_track())
+    c.round_rect(x, y, w, 6.0, 3.0)
+    if n > 0.0 {
+        c.fill(theme_accent())
+        let mut fw: f64 = w * n
+        if fw < 6.0 {
+            fw = 6.0
+        }
+        c.round_rect(x, y, fw, 6.0, 3.0)
+    }
+    c.restore()
+}

@@ -74,7 +74,11 @@ export struct Canvas {
     clipping: bool,
     scratch_a: ptr<u8>,
     scratch_b: ptr<u8>,
-    prev: ptr<u8>
+    prev: ptr<u8>,
+    layer_mem: ptr<u8>,
+    layer_tmp: ptr<u8>,
+    layer_base: ptr<u8>,
+    layer_depth: i32
 }
 
 function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
@@ -132,11 +136,24 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         clipping: false,
         scratch_a: null,
         scratch_b: null,
-        prev: null
+        prev: null,
+        layer_mem: null,
+        layer_tmp: null,
+        layer_base: null,
+        layer_depth: 0
     }
 }
 
 export function canvas_free(c: ptr<Canvas>) -> void {
+    if c.layer_depth > 0 {
+        c.s.px = c.layer_base
+    }
+    if c.layer_mem != null {
+        free(c.layer_mem as ptr<void>)
+    }
+    if c.layer_tmp != null {
+        free(c.layer_tmp as ptr<void>)
+    }
     surface_free(&c.s)
     raster_free(&c.ras)
     path_free(&c.path)
@@ -195,6 +212,11 @@ export function begin_frame(c: ptr<Canvas>) -> void {
     c.ngrad = 0
     c.mask_depth = 0
     c.clipping = false
+    # A layer that was left open in the last frame is dropped.
+    if c.layer_depth > 0 {
+        c.s.px = c.layer_base
+        c.layer_depth = 0
+    }
     path_clear(&c.path)
 }
 

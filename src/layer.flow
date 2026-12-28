@@ -1,0 +1,162 @@
+# @module mural.layer
+# Layers. Drawing between `layer_begin` and a `layer_end` goes onto a clear sheet. The end puts
+# the sheet onto the picture as one thing: with one opacity, one blend mode, or a shadow.
+#
+#     c.layer_begin()
+#     c.circle(100.0, 100.0, 40.0)             # two shapes that overlap
+#     c.rect(100.0, 80.0, 80.0, 40.0)
+#     c.layer_end_shadow(0.0, 6.0, 12.0, 0x000000, 0.5)
+#
+# With plain opacity the overlap of the two shapes would show darker. As a layer they fade as
+# one. An effect such as `blur` between begin and end changes the sheet alone. Layers nest three
+# deep. A layer covers the whole canvas and does not follow the clip when it is put down.
+
+import .canvas { Canvas }
+import .blend { blend_span, BLEND_NORMAL }
+import .fx { blur }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
+    function floor(x: f64) -> f64
+}
+
+# How deep layers nest. A deeper `layer_begin` draws onto the layer it is in.
+export const LAYER_DEPTH: i32 = 3
+
+function layer_bytes(c: ptr<Canvas>) -> i64 {
+    return (c.s.w as i64) * (c.s.h as i64) * 4
+}
+
+# Starts a layer. Everything drawn from here goes onto a clear sheet.
+export function layer_begin(c: ptr<Canvas>) -> void {
+    if c.layer_depth >= LAYER_DEPTH {
+        c.layer_depth = c.layer_depth + 1
+        return
+    }
+    let bytes: i64 = layer_bytes(c)
+    if c.layer_mem == null {
+        c.layer_mem = calloc(bytes * (LAYER_DEPTH as i64), 1) as ptr<u8>
+    }
+    if c.layer_depth == 0 {
+        c.layer_base = c.s.px
+    }
+    let sheet: ptr<u8> = &c.layer_mem[(c.layer_depth as i64) * bytes]
+    memset(sheet as ptr<void>, 0, bytes)
+    c.s.px = sheet
+    c.layer_depth = c.layer_depth + 1
+}
+
+# Leaves the layer and gives its sheet, or null when no layer of its own was open.
+function layer_pop(c: ptr<Canvas>) -> ptr<u8> {
+    if c.layer_depth <= 0 {
+        return null
+    }
+    if c.layer_depth > LAYER_DEPTH {
+        c.layer_depth = c.layer_depth - 1
+        return null
+    }
+    let sheet: ptr<u8> = c.s.px
+    c.layer_depth = c.layer_depth - 1
+    if c.layer_depth == 0 {
+        c.s.px = c.layer_base
+    } else {
+        c.s.px = &c.layer_mem[((c.layer_depth - 1) as i64) * layer_bytes(c)]
+    }
+    return sheet
+}
+
+# Puts a sheet of the size of the canvas onto the picture.
+function put_sheet(c: ptr<Canvas>, sheet: ptr<u8>, alpha: f64, mode: i32) -> void {
+    let w: i32 = c.s.w
+    let inv: f64 = 1.0 / 255.0
+    for y in 0 to c.s.h {
+        let src: ptr<u8> = &sheet[y * w * 4]
+        # Only the part of the row that holds something is blended.
+        let mut x0: i32 = 0
+        while x0 < w and (src[x0 * 4 + 3] as i32) == 0 {
+            x0 = x0 + 1
+        }
+        if x0 == w {
+            continue
+        }
+        let mut x1: i32 = w
+        while x1 > x0 and (src[(x1 - 1) * 4 + 3] as i32) == 0 {
+            x1 = x1 - 1
+        }
+        let n: i32 = x1 - x0
+        for i in 0 to n {
+            let o: i32 = (x0 + i) * 4
+            c.row[i * 4] = (src[o] as f64) * inv
+            c.row[i * 4 + 1] = (src[o + 1] as f64) * inv
+            c.row[i * 4 + 2] = (src[o + 2] as f64) * inv
+            c.row[i * 4 + 3] = (src[o + 3] as f64) * inv
+            c.cov[i] = 1.0
+        }
+        blend_span(&c.s.px[(y * w + x0) * 4], c.row, c.cov, n, alpha, mode, null)
+    }
+}
+
+# Ends the layer and puts it down with an opacity from 0 to 1 and a blend mode.
+export function layer_end_with(c: ptr<Canvas>, alpha: f64, mode: i32) -> void {
+    let sheet: ptr<u8> = layer_pop(c)
+    if sheet != null and alpha > 0.0 {
+        put_sheet(c, sheet, alpha, mode)
+    }
+}
+
+# Ends the layer and puts it down as it is.
+export function layer_end(c: ptr<Canvas>) -> void {
+    layer_end_with(c, 1.0, BLEND_NORMAL)
+}
+
+# Ends the layer and puts it down with a shadow behind it. dx and dy move the shadow, `radius`
+# is how far it spreads, all in points. `strength` is its opacity from 0 to 1.
+export function layer_end_shadow(c: ptr<Canvas>, dx: f64, dy: f64, radius: f64, color: i32, strength: f64) -> void {
+    let sheet: ptr<u8> = layer_pop(c)
+    if sheet == null {
+        return
+    }
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let bytes: i64 = layer_bytes(c)
+    if c.layer_tmp == null {
+        c.layer_tmp = calloc(bytes, 1) as ptr<u8>
+    }
+    let shade: ptr<u8> = c.layer_tmp
+    memset(shade as ptr<void>, 0, bytes)
+    let ox: i32 = floor(dx * c.scale + 0.5) as i32
+    let oy: i32 = floor(dy * c.scale + 0.5) as i32
+    let r: i32 = (color >> 16) & 255
+    let g: i32 = (color >> 8) & 255
+    let b: i32 = color & 255
+    # The shadow has the shape of what the sheet covers, moved by the offset.
+    for y in 0 to h {
+        let sy: i32 = y - oy
+        if sy < 0 or sy >= h {
+            continue
+        }
+        for x in 0 to w {
+            let sx: i32 = x - ox
+            if sx < 0 or sx >= w {
+                continue
+            }
+            let a: i32 = sheet[(sy * w + sx) * 4 + 3] as i32
+            if a != 0 {
+                let o: i32 = (y * w + x) * 4
+                shade[o] = ((r * a + 127) / 255) as u8
+                shade[o + 1] = ((g * a + 127) / 255) as u8
+                shade[o + 2] = ((b * a + 127) / 255) as u8
+                shade[o + 3] = a as u8
+            }
+        }
+    }
+    if radius > 0.0 {
+        let below: ptr<u8> = c.s.px
+        c.s.px = shade
+        blur(c, radius)
+        c.s.px = below
+    }
+    put_sheet(c, shade, strength, BLEND_NORMAL)
+    put_sheet(c, sheet, 1.0, BLEND_NORMAL)
+}
