@@ -1,0 +1,198 @@
+# @module mural.text
+# Text on a Canvas. Glyphs are outlines, so text takes the transform, the fill, a gradient and a
+# stroke like any other shape, and looks the same in a window and in a recording. Strings are
+# UTF-8.
+
+import .canvas { Canvas, draw_path, canvas_sync }
+import .path { Path, path_clear }
+import .font { Font, font_get, font_glyph, font_advance, font_outline }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function strlen(s: string) -> i64
+    function snprintf(buf: ptr<u8>, n: i64, fmt: string, ...) -> i32
+}
+
+export const ALIGN_LEFT: i32 = 0
+export const ALIGN_CENTER: i32 = 1
+export const ALIGN_RIGHT: i32 = 2
+
+# Where y sits on the line: on the baseline, at the middle of a capital, at the top or the bottom.
+export const BASE_LINE: i32 = 0
+export const BASE_MIDDLE: i32 = 1
+export const BASE_TOP: i32 = 2
+export const BASE_BOTTOM: i32 = 3
+
+let mut num_ring: ptr<u8> = null
+let mut num_next: i32 = 0
+
+export function text_font(c: ptr<Canvas>, font: i32) -> void {
+    c.st.font = font
+}
+
+export function text_size(c: ptr<Canvas>, size: f64) -> void {
+    c.st.text_size = size
+}
+
+export function text_align(c: ptr<Canvas>, align: i32) -> void {
+    c.st.text_align = align
+}
+
+export function text_baseline(c: ptr<Canvas>, base: i32) -> void {
+    c.st.text_base = base
+}
+
+# Extra space after every character, in points.
+export function text_tracking(c: ptr<Canvas>, extra: f64) -> void {
+    c.st.tracking = extra
+}
+
+# Reads one character at byte i of s and moves i past it.
+function next_char(s: ptr<u8>, i: ptr<i32>) -> i32 {
+    let b0: i32 = s[i[0]] as i32
+    if b0 < 128 {
+        i[0] = i[0] + 1
+        return b0
+    }
+    let mut need: i32 = 1
+    let mut cp: i32 = b0 & 31
+    if b0 >= 240 {
+        need = 3
+        cp = b0 & 7
+    } elif b0 >= 224 {
+        need = 2
+        cp = b0 & 15
+    }
+    i[0] = i[0] + 1
+    for k in 0 to need {
+        let b: i32 = s[i[0]] as i32
+        if (b & 192) != 128 {
+            return 65533
+        }
+        cp = (cp << 6) | (b & 63)
+        i[0] = i[0] + 1
+    }
+    return cp
+}
+
+function range_width(c: ptr<Canvas>, s: ptr<u8>, a: i32, b: i32) -> f64 {
+    let f: ptr<Font> = font_get(c.st.font)
+    let k: f64 = c.st.text_size / f.units
+    let mut w: f64 = 0.0
+    let mut i: i32 = a
+    let mut chars: i32 = 0
+    while i < b {
+        let cp: i32 = next_char(s, &i)
+        w = w + font_advance(f, font_glyph(f, cp)) * k
+        chars = chars + 1
+    }
+    if chars > 1 {
+        w = w + c.st.tracking * ((chars - 1) as f64)
+    }
+    return w
+}
+
+function draw_range(c: ptr<Canvas>, s: ptr<u8>, a: i32, b: i32, x: f64, y: f64) -> void {
+    let f: ptr<Font> = font_get(c.st.font)
+    let size: f64 = c.st.text_size
+    let k: f64 = size / f.units
+    let mut pen: f64 = x
+    if c.st.text_align == ALIGN_CENTER {
+        pen = x - range_width(c, s, a, b) * 0.5
+    } elif c.st.text_align == ALIGN_RIGHT {
+        pen = x - range_width(c, s, a, b)
+    }
+    let mut by: f64 = y
+    if c.st.text_base == BASE_MIDDLE {
+        by = y + f.ascent * k * 0.36
+    } elif c.st.text_base == BASE_TOP {
+        by = y + f.ascent * k
+    } elif c.st.text_base == BASE_BOTTOM {
+        by = y + f.descent * k
+    }
+    path_clear(&c.path)
+    canvas_sync(c)
+    let mut i: i32 = a
+    while i < b {
+        let cp: i32 = next_char(s, &i)
+        let g: i32 = font_glyph(f, cp)
+        font_outline(f, g, &c.path, pen, by, size)
+        pen = pen + font_advance(f, g) * k + c.st.tracking
+    }
+    draw_path(c, &c.path)
+}
+
+# The width of s in points with the current font and size.
+export function text_width(c: ptr<Canvas>, s: string) -> f64 {
+    return range_width(c, s as ptr<u8>, 0, strlen(s) as i32)
+}
+
+# The distance from one baseline to the next with the current font and size.
+export function text_line_height(c: ptr<Canvas>) -> f64 {
+    let f: ptr<Font> = font_get(c.st.font)
+    return (f.ascent - f.descent + f.line_gap) * c.st.text_size / f.units
+}
+
+# Draws one line of text at x, y.
+export function text(c: ptr<Canvas>, s: string, x: f64, y: f64) -> void {
+    draw_range(c, s as ptr<u8>, 0, strlen(s) as i32, x, y)
+}
+
+# Draws text in a column of width w, breaking lines at spaces and at line feeds. x is the left
+# edge for ALIGN_LEFT, the middle for ALIGN_CENTER and the right edge for ALIGN_RIGHT. Returns the
+# height of the block.
+export function text_box(c: ptr<Canvas>, s: string, x: f64, y: f64, w: f64) -> f64 {
+    let p: ptr<u8> = s as ptr<u8>
+    let n: i32 = strlen(s) as i32
+    let lh: f64 = text_line_height(c)
+    let mut line_a: i32 = 0
+    let mut line_b: i32 = 0
+    let mut i: i32 = 0
+    let mut row: i32 = 0
+    while i <= n {
+        let at_end: bool = i == n
+        let mut ch: i32 = 0
+        if not at_end {
+            ch = p[i] as i32
+        }
+        if at_end or ch == 32 or ch == 10 {
+            # The word ends at i. Keep it on this line if it fits.
+            if line_b > line_a and range_width(c, p, line_a, i) > w {
+                draw_range(c, p, line_a, line_b, x, y + lh * (row as f64))
+                row = row + 1
+                line_a = line_b + 1
+            }
+            line_b = i
+            if at_end or ch == 10 {
+                draw_range(c, p, line_a, line_b, x, y + lh * (row as f64))
+                row = row + 1
+                line_a = i + 1
+                line_b = line_a
+            }
+        }
+        i = i + 1
+    }
+    return lh * (row as f64)
+}
+
+# A number as text with a fixed count of decimals. The text stays valid for the next 15 calls,
+# so it can be passed straight to `text` with no memory to free.
+export function num(v: f64, decimals: i32) -> string {
+    if num_ring == null {
+        num_ring = calloc(16 * 48, 1) as ptr<u8>
+    }
+    let buf: ptr<u8> = &num_ring[num_next * 48]
+    num_next = (num_next + 1) % 16
+    snprintf(buf, 48, "%.*f", decimals, v)
+    return buf as string
+}
+
+# Draws a label followed by a number, such as "Gain 0.50".
+export function text_value(c: ptr<Canvas>, label: string, v: f64, decimals: i32, x: f64, y: f64) -> void {
+    let size: i64 = strlen(label) + 64
+    let buf: ptr<u8> = calloc(size, 1) as ptr<u8>
+    snprintf(buf, size, "%s%.*f", label, decimals, v)
+    draw_range(c, buf, 0, strlen(buf as string) as i32, x, y)
+    free(buf as ptr<void>)
+}

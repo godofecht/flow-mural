@@ -5,6 +5,8 @@ import mural.canvas { Canvas, canvas_new, begin_frame, background, save, restore
 import mural.paint { stop }
 import mural.blend { BLEND_SCREEN, BLEND_NORMAL, BLEND_MULTIPLY }
 import mural.stroke { CAP_ROUND, JOIN_ROUND, JOIN_MITER, JOIN_BEVEL, CAP_SQUARE }
+import mural.text { text, text_size, text_font, text_align, text_baseline, text_box, text_value, text_width, ALIGN_CENTER, ALIGN_LEFT, BASE_MIDDLE, BASE_LINE }
+import mural.font { FONT_BOLD, FONT_REGULAR }
 import mural.shapes { rect, round_rect, circle, ellipse, line, triangle, arc, pie, ring, polygon, star, begin_path, move_to, line_to, cubic_to, quad_to, close_path, end_path }
 
 function main() -> i32 {
@@ -66,6 +68,22 @@ function main() -> i32 {
         c.fill(hsl((i as f64) / 12.0, 0.8, 0.6))
         c.polygon(40.0 + (i as f64) * 11.0, 44.0, 5.0, 3 + i % 4, 0.0)
     }
+
+    c.fill(0xf2f2f2)
+    c.text_font(FONT_BOLD)
+    c.text_size(34.0)
+    c.text("Mural", 200.0, 56.0)
+    c.text_font(FONT_REGULAR)
+    c.text_size(13.0)
+    c.fill_a(0xf2f2f2, 0.7)
+    c.text_box("A canvas, text, gradients and blend modes, drawn by Flow with no other library. Café, naïve, 50 °C.", 200.0, 78.0, 190.0)
+    c.fill_with(c.linear(40.0, 0.0, 300.0, 0.0).stop(0.0, 0x6ee7b7, 1.0).stop(1.0, 0x7aa2ff, 1.0))
+    c.text_size(22.0)
+    c.save()
+    c.translate(60.0, 380.0)
+    c.rotate(-0.06)
+    c.text_value("Gain ", 0.5, 2, 0.0, 0.0)
+    c.restore()
 
     if not surface_save_ppm(&c.s, "still.ppm") {
         return 1

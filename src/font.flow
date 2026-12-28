@@ -1,0 +1,504 @@
+# @module mural.font
+# Reads TrueType fonts and turns glyphs into outlines. Two faces of Barlow are built in, so text
+# works with no font file on disk. `font_load` adds any .ttf file, or the first face of a .ttc.
+#
+# A font is named by a number. FONT_REGULAR and FONT_BOLD are the built-in faces.
+
+import .path { Path, path_move, path_line, path_quad, path_close }
+import .font_data { font_data_regular, font_data_bold }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function fopen(path: string, mode: string) -> ptr<void>
+    function fclose(f: ptr<void>) -> i32
+    function fread(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+    function fseek(f: ptr<void>, off: i64, whence: i32) -> i32
+    function ftell(f: ptr<void>) -> i64
+    function strlen(s: string) -> i64
+}
+
+export const FONT_REGULAR: i32 = 0
+export const FONT_BOLD: i32 = 1
+const FONT_MAX: i32 = 32
+
+export struct Font {
+    data: ptr<u8>,
+    len: i32,
+    glyf: i32,
+    loca: i32,
+    hmtx: i32,
+    cmap: i32,
+    cmap_format: i32,
+    units: f64,
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
+    nhm: i32,
+    long_loca: bool,
+    nglyphs: i32,
+    px: ptr<f64>,
+    py: ptr<f64>,
+    on: ptr<u8>,
+    ends: ptr<i32>,
+    ascii: ptr<i32>
+}
+
+let mut font_table: ptr<Font> = null
+let mut font_count: i32 = 0
+
+function u8at(d: ptr<u8>, o: i32) -> i32 {
+    return d[o] as i32
+}
+
+function u16at(d: ptr<u8>, o: i32) -> i32 {
+    return ((d[o] as i32) << 8) | (d[o + 1] as i32)
+}
+
+function i16at(d: ptr<u8>, o: i32) -> i32 {
+    let v: i32 = u16at(d, o)
+    if v >= 32768 {
+        return v - 65536
+    }
+    return v
+}
+
+function u32at(d: ptr<u8>, o: i32) -> i32 {
+    return ((d[o] as i32) << 24) | ((d[o + 1] as i32) << 16) | ((d[o + 2] as i32) << 8) | (d[o + 3] as i32)
+}
+
+function find_table(d: ptr<u8>, base: i32, a: i32, b: i32, c: i32, e: i32) -> i32 {
+    let n: i32 = u16at(d, base + 4)
+    for i in 0 to n {
+        let o: i32 = base + 12 + i * 16
+        if u8at(d, o) == a and u8at(d, o + 1) == b and u8at(d, o + 2) == c and u8at(d, o + 3) == e {
+            return u32at(d, o + 8)
+        }
+    }
+    return 0
+}
+
+function cmap_lookup(f: ptr<Font>, cp: i32) -> i32 {
+    let d: ptr<u8> = f.data
+    let t: i32 = f.cmap
+    if t == 0 {
+        return 0
+    }
+    if f.cmap_format == 12 {
+        let groups: i32 = u32at(d, t + 12)
+        let mut lo: i32 = 0
+        let mut hi: i32 = groups - 1
+        while lo <= hi {
+            let mid: i32 = (lo + hi) / 2
+            let g: i32 = t + 16 + mid * 12
+            if cp < u32at(d, g) {
+                hi = mid - 1
+            } elif cp > u32at(d, g + 4) {
+                lo = mid + 1
+            } else {
+                return u32at(d, g + 8) + cp - u32at(d, g)
+            }
+        }
+        return 0
+    }
+    if cp > 65535 {
+        return 0
+    }
+    let seg2: i32 = u16at(d, t + 6)
+    let segs: i32 = seg2 / 2
+    for i in 0 to segs {
+        let last: i32 = u16at(d, t + 14 + i * 2)
+        if cp <= last {
+            let first: i32 = u16at(d, t + 16 + seg2 + i * 2)
+            if cp < first {
+                return 0
+            }
+            let delta: i32 = u16at(d, t + 16 + seg2 * 2 + i * 2)
+            let ro_at: i32 = t + 16 + seg2 * 3 + i * 2
+            let ro: i32 = u16at(d, ro_at)
+            if ro == 0 {
+                return (cp + delta) & 65535
+            }
+            let g2: i32 = u16at(d, ro_at + ro + (cp - first) * 2)
+            if g2 == 0 {
+                return 0
+            }
+            return (g2 + delta) & 65535
+        }
+    }
+    return 0
+}
+
+function font_parse(f: ptr<Font>) -> bool {
+    let d: ptr<u8> = f.data
+    if f.len < 12 {
+        return false
+    }
+    let mut base: i32 = 0
+    if u8at(d, 0) == 116 and u8at(d, 1) == 116 and u8at(d, 2) == 99 and u8at(d, 3) == 102 {
+        base = u32at(d, 12)
+    }
+    let head: i32 = find_table(d, base, 104, 101, 97, 100)
+    let hhea: i32 = find_table(d, base, 104, 104, 101, 97)
+    let maxp: i32 = find_table(d, base, 109, 97, 120, 112)
+    let cmap: i32 = find_table(d, base, 99, 109, 97, 112)
+    f.glyf = find_table(d, base, 103, 108, 121, 102)
+    f.loca = find_table(d, base, 108, 111, 99, 97)
+    f.hmtx = find_table(d, base, 104, 109, 116, 120)
+    if head == 0 or hhea == 0 or maxp == 0 or cmap == 0 or f.glyf == 0 or f.loca == 0 or f.hmtx == 0 {
+        return false
+    }
+    f.units = u16at(d, head + 18) as f64
+    f.long_loca = i16at(d, head + 50) != 0
+    f.ascent = i16at(d, hhea + 4) as f64
+    f.descent = i16at(d, hhea + 6) as f64
+    f.line_gap = i16at(d, hhea + 8) as f64
+    f.nhm = u16at(d, hhea + 34)
+    f.nglyphs = u16at(d, maxp + 4)
+    let mut points: i32 = u16at(d, maxp + 6)
+    let mut contours: i32 = u16at(d, maxp + 8)
+    if points < 64 {
+        points = 64
+    }
+    if contours < 16 {
+        contours = 16
+    }
+    f.px = calloc((points + 8) as i64, 8) as ptr<f64>
+    f.py = calloc((points + 8) as i64, 8) as ptr<f64>
+    f.on = calloc((points + 8) as i64, 1) as ptr<u8>
+    f.ends = calloc((contours + 8) as i64, 4) as ptr<i32>
+    # Pick the widest Unicode table: format 12 first, then format 4.
+    let tables: i32 = u16at(d, cmap + 2)
+    f.cmap = 0
+    f.cmap_format = 0
+    for i in 0 to tables {
+        let rec: i32 = cmap + 4 + i * 8
+        let plat: i32 = u16at(d, rec)
+        let sub: i32 = cmap + u32at(d, rec + 4)
+        let fmt: i32 = u16at(d, sub)
+        if (plat == 0 or plat == 3) and (fmt == 12 or (fmt == 4 and f.cmap_format != 12)) {
+            f.cmap = sub
+            f.cmap_format = fmt
+        }
+    }
+    f.ascii = calloc(256, 4) as ptr<i32>
+    for cp in 0 to 256 {
+        f.ascii[cp] = cmap_lookup(f, cp)
+    }
+    return f.cmap != 0
+}
+
+function b64_value(c: i32) -> i32 {
+    if c >= 65 and c <= 90 {
+        return c - 65
+    }
+    if c >= 97 and c <= 122 {
+        return c - 71
+    }
+    if c >= 48 and c <= 57 {
+        return c + 4
+    }
+    if c == 43 {
+        return 62
+    }
+    if c == 47 {
+        return 63
+    }
+    return -1
+}
+
+function font_from_base64(f: ptr<Font>, text: string) -> bool {
+    let src: ptr<u8> = text as ptr<u8>
+    let n: i32 = strlen(text) as i32
+    let out: ptr<u8> = calloc((n / 4 * 3 + 4) as i64, 1) as ptr<u8>
+    let mut acc: i32 = 0
+    let mut bits: i32 = 0
+    let mut len: i32 = 0
+    for i in 0 to n {
+        let v: i32 = b64_value(src[i] as i32)
+        if v < 0 {
+            continue
+        }
+        acc = ((acc << 6) | v) & 16777215
+        bits = bits + 6
+        if bits >= 8 {
+            bits = bits - 8
+            out[len] = ((acc >> bits) & 255) as u8
+            len = len + 1
+        }
+    }
+    f.data = out
+    f.len = len
+    return font_parse(f)
+}
+
+function fonts_ready() -> void {
+    if font_table != null {
+        return
+    }
+    font_table = calloc(FONT_MAX as i64, sizeof<Font>()) as ptr<Font>
+    font_from_base64(&font_table[0], font_data_regular())
+    font_from_base64(&font_table[1], font_data_bold())
+    font_count = 2
+}
+
+# Loads a .ttf or .ttc file and returns its number, or -1 when it cannot be read.
+export function font_load(path: string) -> i32 {
+    fonts_ready()
+    if font_count >= FONT_MAX {
+        return -1
+    }
+    let fp: ptr<void> = fopen(path, "rb")
+    if fp == null {
+        return -1
+    }
+    fseek(fp, 0, 2)
+    let size: i64 = ftell(fp)
+    fseek(fp, 0, 0)
+    let f: ptr<Font> = &font_table[font_count]
+    f.data = calloc(size + 4, 1) as ptr<u8>
+    f.len = fread(f.data as ptr<void>, 1, size, fp) as i32
+    fclose(fp)
+    if not font_parse(f) {
+        free(f.data as ptr<void>)
+        return -1
+    }
+    font_count = font_count + 1
+    return font_count - 1
+}
+
+export function font_get(id: i32) -> ptr<Font> {
+    fonts_ready()
+    if id < 0 or id >= font_count {
+        return &font_table[0]
+    }
+    return &font_table[id]
+}
+
+# The glyph number for a Unicode character, or 0 when the font has none.
+export function font_glyph(f: ptr<Font>, cp: i32) -> i32 {
+    if cp >= 0 and cp < 256 {
+        return f.ascii[cp]
+    }
+    return cmap_lookup(f, cp)
+}
+
+# How far the pen moves after glyph g, in font units.
+export function font_advance(f: ptr<Font>, g: i32) -> f64 {
+    let mut k: i32 = g
+    if k >= f.nhm {
+        k = f.nhm - 1
+    }
+    return u16at(f.data, f.hmtx + k * 4) as f64
+}
+
+function glyph_offset(f: ptr<Font>, g: i32) -> i32 {
+    if f.long_loca {
+        return u32at(f.data, f.loca + g * 4)
+    }
+    return u16at(f.data, f.loca + g * 2) * 2
+}
+
+function simple_glyph(f: ptr<Font>, at: i32, contours: i32, p: ptr<Path>, a: f64, b: f64, c: f64, d: f64, e: f64, g: f64) -> void {
+    let dt: ptr<u8> = f.data
+    let mut o: i32 = at + 10
+    for i in 0 to contours {
+        f.ends[i] = u16at(dt, o)
+        o = o + 2
+    }
+    let n: i32 = f.ends[contours - 1] + 1
+    o = o + 2 + u16at(dt, o)
+    let flags: ptr<u8> = f.on
+    let mut i2: i32 = 0
+    while i2 < n {
+        let fl: i32 = u8at(dt, o)
+        o = o + 1
+        flags[i2] = fl as u8
+        i2 = i2 + 1
+        if (fl & 8) != 0 {
+            let rep: i32 = u8at(dt, o)
+            o = o + 1
+            for k in 0 to rep {
+                if i2 < n {
+                    flags[i2] = fl as u8
+                    i2 = i2 + 1
+                }
+            }
+        }
+    }
+    let mut v: i32 = 0
+    for i in 0 to n {
+        let fl2: i32 = flags[i] as i32
+        if (fl2 & 2) != 0 {
+            let dx: i32 = u8at(dt, o)
+            o = o + 1
+            if (fl2 & 16) != 0 {
+                v = v + dx
+            } else {
+                v = v - dx
+            }
+        } elif (fl2 & 16) == 0 {
+            v = v + i16at(dt, o)
+            o = o + 2
+        }
+        f.px[i] = v as f64
+    }
+    v = 0
+    for i in 0 to n {
+        let fl3: i32 = flags[i] as i32
+        if (fl3 & 4) != 0 {
+            let dy: i32 = u8at(dt, o)
+            o = o + 1
+            if (fl3 & 32) != 0 {
+                v = v + dy
+            } else {
+                v = v - dy
+            }
+        } elif (fl3 & 32) == 0 {
+            v = v + i16at(dt, o)
+            o = o + 2
+        }
+        f.py[i] = v as f64
+    }
+    # Move every point into place, then walk the contours.
+    for i in 0 to n {
+        let x: f64 = f.px[i]
+        let y: f64 = f.py[i]
+        f.px[i] = a * x + c * y + e
+        f.py[i] = b * x + d * y + g
+    }
+    let mut first: i32 = 0
+    for k in 0 to contours {
+        let last: i32 = f.ends[k]
+        let count: i32 = last - first + 1
+        if count >= 2 {
+            let mut sx: f64 = 0.0
+            let mut sy: f64 = 0.0
+            let mut from: i32 = first
+            let mut todo: i32 = count
+            if (flags[first] & 1) != 0 {
+                sx = f.px[first]
+                sy = f.py[first]
+                from = first + 1
+                todo = count - 1
+            } elif (flags[last] & 1) != 0 {
+                sx = f.px[last]
+                sy = f.py[last]
+                todo = count - 1
+            } else {
+                sx = (f.px[first] + f.px[last]) * 0.5
+                sy = (f.py[first] + f.py[last]) * 0.5
+            }
+            path_move(p, sx, sy)
+            let mut has_c: bool = false
+            let mut cx: f64 = 0.0
+            let mut cy: f64 = 0.0
+            for j in 0 to todo {
+                let mut idx: i32 = from + j
+                if idx > last {
+                    idx = idx - count
+                }
+                let qx: f64 = f.px[idx]
+                let qy: f64 = f.py[idx]
+                if (flags[idx] & 1) != 0 {
+                    if has_c {
+                        path_quad(p, cx, cy, qx, qy)
+                    } else {
+                        path_line(p, qx, qy)
+                    }
+                    has_c = false
+                } else {
+                    if has_c {
+                        path_quad(p, cx, cy, (cx + qx) * 0.5, (cy + qy) * 0.5)
+                    }
+                    cx = qx
+                    cy = qy
+                    has_c = true
+                }
+            }
+            if has_c {
+                path_quad(p, cx, cy, sx, sy)
+            }
+            path_close(p)
+        }
+        first = last + 1
+    }
+}
+
+function glyph_into(f: ptr<Font>, gid: i32, p: ptr<Path>, a: f64, b: f64, c: f64, d: f64, e: f64, g: f64, depth: i32) -> void {
+    if gid < 0 or gid >= f.nglyphs or depth > 6 {
+        return
+    }
+    let o0: i32 = glyph_offset(f, gid)
+    let o1: i32 = glyph_offset(f, gid + 1)
+    if o1 <= o0 {
+        return
+    }
+    let at: i32 = f.glyf + o0
+    let dt: ptr<u8> = f.data
+    let contours: i32 = i16at(dt, at)
+    if contours > 0 {
+        simple_glyph(f, at, contours, p, a, b, c, d, e, g)
+        return
+    }
+    if contours == 0 {
+        return
+    }
+    let mut o: i32 = at + 10
+    let mut more: bool = true
+    while more {
+        let fl: i32 = u16at(dt, o)
+        let child: i32 = u16at(dt, o + 2)
+        o = o + 4
+        let mut tx: f64 = 0.0
+        let mut ty: f64 = 0.0
+        if (fl & 1) != 0 {
+            tx = i16at(dt, o) as f64
+            ty = i16at(dt, o + 2) as f64
+            o = o + 4
+        } else {
+            let bx: i32 = u8at(dt, o)
+            let by: i32 = u8at(dt, o + 1)
+            tx = bx as f64
+            ty = by as f64
+            if bx >= 128 {
+                tx = (bx - 256) as f64
+            }
+            if by >= 128 {
+                ty = (by - 256) as f64
+            }
+            o = o + 2
+        }
+        let mut ma: f64 = 1.0
+        let mut mb: f64 = 0.0
+        let mut mc: f64 = 0.0
+        let mut md: f64 = 1.0
+        if (fl & 8) != 0 {
+            ma = (i16at(dt, o) as f64) / 16384.0
+            md = ma
+            o = o + 2
+        } elif (fl & 64) != 0 {
+            ma = (i16at(dt, o) as f64) / 16384.0
+            md = (i16at(dt, o + 2) as f64) / 16384.0
+            o = o + 4
+        } elif (fl & 128) != 0 {
+            ma = (i16at(dt, o) as f64) / 16384.0
+            mb = (i16at(dt, o + 2) as f64) / 16384.0
+            mc = (i16at(dt, o + 4) as f64) / 16384.0
+            md = (i16at(dt, o + 6) as f64) / 16384.0
+            o = o + 8
+        }
+        if (fl & 2) == 0 {
+            tx = 0.0
+            ty = 0.0
+        }
+        glyph_into(f, child, p, a * ma + c * mb, b * ma + d * mb, a * mc + c * md, b * mc + d * md, a * tx + c * ty + e, b * tx + d * ty + g, depth + 1)
+        more = (fl & 32) != 0
+    }
+}
+
+# Adds the outline of glyph g to p with its origin at x, y on the baseline, at `size` units per em.
+export function font_outline(f: ptr<Font>, g: i32, p: ptr<Path>, x: f64, y: f64, size: f64) -> void {
+    let k: f64 = size / f.units
+    glyph_into(f, g, p, k, 0.0, 0.0, -k, x, y, 0)
+}
