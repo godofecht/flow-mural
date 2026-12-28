@@ -137,7 +137,7 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | Parameters | Named values with a panel and host access |
 | SkSL runtime shaders | Flow shaders run under `flow shader`, in YUI and in Kahlo. They do not mix into the canvas |
 | Headless render, frame capture | Done |
-| Live reload | Through `flow jit --hot-reload`. Not yet tried in this project |
+| Live reload | `mural watch`. An edit to a sketch shows in under a second while it runs |
 | Plugin embedding | A C library, and a YUI component with a model |
 | Audio data, spectrum, beat clock | Done from samples that a host sends. Microphone input and playback are missing |
 | MIDI, Ableton Link, video, camera, gamepad, motion | Missing |
