@@ -63,6 +63,7 @@ public:
         paramGet = fn<ValueFn> ("mural_param_get");
         paramSet = fn<SetFn> ("mural_param_set");
         soundFn = fn<SoundFn> ("mural_sound");
+        samplesFn = fn<SamplesFn> ("mural_samples");
 
         if (! (create && destroy && resizeFn && frameFn && pixelWidth && pixelHeight && pointerFn
                && wheelFn && paramCount && paramName && paramGet && paramSet && soundFn))
@@ -124,6 +125,13 @@ public:
     {
         if (handle != nullptr)
             soundFn (handle, spectrum, bins, wave, samples, loudness);
+    }
+
+    /** Raw audio for the sketch, one channel. The sketch gets a waveform, a spectrum and a loudness. */
+    void feed (const float* samples, int count, double sampleRate)
+    {
+        if (handle != nullptr && samplesFn != nullptr)
+            samplesFn (handle, samples, count, sampleRate);
     }
 
     /** Draws the frame into an image that YUP can paint. */
@@ -232,6 +240,7 @@ private:
     using ValueFn = double (*) (void*, std::int32_t);
     using SetFn = std::int32_t (*) (void*, const char*, double);
     using SoundFn = void (*) (void*, const float*, std::int32_t, const float*, std::int32_t, double);
+    using SamplesFn = void (*) (void*, const float*, std::int32_t, double);
 
     template <class Fn>
     Fn fn (const char* name)
@@ -268,6 +277,7 @@ private:
     ValueFn paramGet = nullptr;
     SetFn paramSet = nullptr;
     SoundFn soundFn = nullptr;
+    SamplesFn samplesFn = nullptr;
 
     YUP_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Sketch)
 };

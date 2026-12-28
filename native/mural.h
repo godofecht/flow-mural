@@ -44,6 +44,10 @@ int32_t mural_param_set(void* m, const char* name, double value);
 /* Sound: `bins` levels from 0 to 1, low pitch first, and `samples` values from -1 to 1. */
 void mural_sound(void* m, const float* spectrum, int32_t bins, const float* wave, int32_t samples, double loudness);
 
+/* Raw audio: n samples from -1 to 1, one channel, at `rate` samples a second. The library works
+   out the waveform, the spectrum and the loudness. Call it from the thread that draws. */
+void mural_samples(void* m, const float* samples, int32_t n, double rate);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,233 @@
+# @module mural.sound
+# Turns audio samples into what a sketch draws from: a waveform, a spectrum and a loudness.
+#
+#     let mut snd: Sound = sound_new()
+#     snd.sound_feed(&s, samples, count, 48000.0)      # each time new audio arrives
+#
+# After a feed, `s.wave` holds the newest samples, `s.spectrum` holds 256 levels from 0 to 1 on a
+# pitch scale from 30 Hz to 16 kHz, and `s.loudness` is 0 to 1. A full-scale sine reads 1.
+# Levels fall slowly after a sound stops, so bars do not flicker.
+#
+# `beat` and `beat_pulse` give a tempo clock for motion in time with music.
+
+import .sketch { Sketch, SPECTRUM_BINS, WAVE_SAMPLES }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function log(x: f64) -> f64
+    function log10(x: f64) -> f64
+    function exp(x: f64) -> f64
+    function floor(x: f64) -> f64
+}
+
+# The number of samples one spectrum is worked out from.
+export const SOUND_WINDOW: i32 = 2048
+# The quietest level the spectrum shows, in decibels below full scale.
+export const SOUND_FLOOR_DB: f64 = 72.0
+
+export struct Sound {
+    ring: ptr<f64>,
+    at: i32,
+    re: ptr<f64>,
+    im: ptr<f64>,
+    win: ptr<f64>,
+    win_sum: f64,
+    fall: f64
+}
+
+export function sound_new() -> Sound {
+    let n: i32 = SOUND_WINDOW
+    let win: ptr<f64> = calloc(n as i64, 8) as ptr<f64>
+    let mut sum: f64 = 0.0
+    for i in 0 to n {
+        win[i] = 0.5 - 0.5 * cos(6.283185307179586 * (i as f64) / (n as f64))
+        sum = sum + win[i]
+    }
+    return Sound {
+        ring: calloc(n as i64, 8) as ptr<f64>,
+        at: 0,
+        re: calloc(n as i64, 8) as ptr<f64>,
+        im: calloc(n as i64, 8) as ptr<f64>,
+        win: win,
+        win_sum: sum,
+        fall: 0.85
+    }
+}
+
+export function sound_free(snd: ptr<Sound>) -> void {
+    free(snd.ring as ptr<void>)
+    free(snd.re as ptr<void>)
+    free(snd.im as ptr<void>)
+    free(snd.win as ptr<void>)
+    snd.ring = null
+}
+
+# How much of a level stays after one feed with no sound: 0 drops at once, 0.95 falls slowly.
+export function sound_fall(snd: ptr<Sound>, keep: f64) -> void {
+    snd.fall = keep
+}
+
+# A Fourier transform in place. n is a power of two.
+export function fft(re: ptr<f64>, im: ptr<f64>, n: i32) -> void {
+    let mut j: i32 = 0
+    for i in 1 to n {
+        let mut bit: i32 = n >> 1
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j ^ bit
+        if i < j {
+            let tr: f64 = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti: f64 = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let mut len: i32 = 2
+    while len <= n {
+        let ang: f64 = -6.283185307179586 / (len as f64)
+        let wr: f64 = cos(ang)
+        let wi: f64 = sin(ang)
+        let half: i32 = len / 2
+        let mut i: i32 = 0
+        while i < n {
+            let mut cr: f64 = 1.0
+            let mut ci: f64 = 0.0
+            for k in 0 to half {
+                let a: i32 = i + k
+                let b: i32 = a + half
+                let xr: f64 = re[b] * cr - im[b] * ci
+                let xi: f64 = re[b] * ci + im[b] * cr
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] = re[a] + xr
+                im[a] = im[a] + xi
+                let nr: f64 = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = nr
+            }
+            i = i + len
+        }
+        len = len * 2
+    }
+}
+
+# The frequency at position x of the spectrum, 0 to 1.
+export function spectrum_hz(x: f64) -> f64 {
+    return 30.0 * exp(x * log(16000.0 / 30.0))
+}
+
+# The position in the spectrum, 0 to 1, of a frequency.
+export function spectrum_pos(hz: f64) -> f64 {
+    if hz <= 30.0 {
+        return 0.0
+    }
+    let x: f64 = log(hz / 30.0) / log(16000.0 / 30.0)
+    if x > 1.0 {
+        return 1.0
+    }
+    return x
+}
+
+# Takes n new samples from -1 to 1, one channel, at `rate` samples a second, and updates the
+# waveform, the spectrum and the loudness of the sketch.
+export function sound_feed(snd: ptr<Sound>, s: ptr<Sketch>, samples: ptr<f32>, n: i32, rate: f64) -> void {
+    let size: i32 = SOUND_WINDOW
+    for i in 0 to n {
+        snd.ring[snd.at] = samples[i] as f64
+        snd.at = (snd.at + 1) % size
+    }
+    # The waveform is the newest samples, oldest first.
+    for i in 0 to WAVE_SAMPLES {
+        s.wave[i] = snd.ring[(snd.at + size - WAVE_SAMPLES + i) % size]
+    }
+    let mut power: f64 = 0.0
+    for i in 0 to size {
+        let v: f64 = snd.ring[(snd.at + i) % size]
+        snd.re[i] = v * snd.win[i]
+        snd.im[i] = 0.0
+        if i >= size - WAVE_SAMPLES {
+            power = power + v * v
+        }
+    }
+    # The loudness of a full-scale sine is 1.
+    let mut loud: f64 = sqrt(power / (WAVE_SAMPLES as f64)) * 1.4142135623730951
+    if loud > 1.0 {
+        loud = 1.0
+    }
+    if loud < s.loudness * snd.fall {
+        loud = s.loudness * snd.fall
+    }
+    s.loudness = loud
+    fft(snd.re, snd.im, size)
+    let df: f64 = rate / (size as f64)
+    let half: i32 = size / 2
+    let norm: f64 = 2.0 / snd.win_sum
+    # Magnitudes replace the real parts, so the bands below read one list.
+    for k in 0 to half {
+        snd.re[k] = sqrt(snd.re[k] * snd.re[k] + snd.im[k] * snd.im[k]) * norm
+    }
+    for i in 0 to SPECTRUM_BINS {
+        let lo: f64 = spectrum_hz(((i as f64) - 0.5) / ((SPECTRUM_BINS - 1) as f64)) / df
+        let hi: f64 = spectrum_hz(((i as f64) + 0.5) / ((SPECTRUM_BINS - 1) as f64)) / df
+        let mut mag: f64 = 0.0
+        if hi - lo < 1.0 {
+            # A band narrower than the steps of the transform reads between two of them.
+            let mid: f64 = (lo + hi) * 0.5
+            let k0: i32 = floor(mid) as i32
+            let t: f64 = mid - (k0 as f64)
+            if k0 >= 0 and k0 + 1 < half {
+                mag = snd.re[k0] * (1.0 - t) + snd.re[k0 + 1] * t
+            }
+        } else {
+            let mut k: i32 = floor(lo + 0.5) as i32
+            let last: i32 = floor(hi + 0.5) as i32
+            while k <= last {
+                if k >= 0 and k < half and snd.re[k] > mag {
+                    mag = snd.re[k]
+                }
+                k = k + 1
+            }
+        }
+        let mut level: f64 = 0.0
+        if mag > 0.000001 {
+            level = 1.0 + 20.0 * log10(mag) / SOUND_FLOOR_DB
+        }
+        if level < 0.0 {
+            level = 0.0
+        }
+        if level > 1.0 {
+            level = 1.0
+        }
+        if level < s.spectrum[i] * snd.fall {
+            level = s.spectrum[i] * snd.fall
+        }
+        if level < 0.001 {
+            level = 0.0
+        }
+        s.spectrum[i] = level
+    }
+}
+
+# The position in the current beat, 0 to 1, at a tempo in beats a minute.
+export function beat(time: f64, bpm: f64) -> f64 {
+    let b: f64 = time * bpm / 60.0
+    return b - floor(b)
+}
+
+# The number of whole beats since time 0.
+export function beat_count(time: f64, bpm: f64) -> i32 {
+    return floor(time * bpm / 60.0) as i32
+}
+
+# A pulse that is 1 on each beat and falls to 0 before the next. A larger `sharp` falls faster.
+export function beat_pulse(time: f64, bpm: f64, sharp: f64) -> f64 {
+    return exp(0.0 - beat(time, bpm) * sharp)
+}

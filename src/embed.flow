@@ -8,6 +8,8 @@
 
 import .sketch { Sketch, sketch_new, sketch_free, sketch_resize, sketch_step, param_set, param_name, SPECTRUM_BINS, WAVE_SAMPLES, KEY_SLOTS }
 
+import .sound { Sound, sound_new, sound_feed }
+
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
@@ -19,7 +21,9 @@ export struct Embedded {
     x: f64,
     y: f64,
     down: bool,
-    wheel: f64
+    wheel: f64,
+    snd: Sound,
+    has_snd: bool
 }
 
 @flow_api
@@ -125,7 +129,7 @@ function mural_param_set(e: ptr<Embedded>, name: string, value: f64) -> i32 {
     return 0
 }
 
-# Sound for the sketch: `bins` spectrum levels from 0 to 1, low pitch first, `samples` waveform
+# Sound that the host has analysed: `bins` spectrum levels from 0 to 1 on a pitch scale, low first, `samples` waveform
 # values from -1 to 1, oldest first, and one loudness from 0 to 1. Either list may be empty.
 @flow_api
 function mural_sound(e: ptr<Embedded>, spectrum: ptr<f32>, bins: i32, wave: ptr<f32>, samples: i32, loudness: f64) -> void {
@@ -142,4 +146,19 @@ function mural_sound(e: ptr<Embedded>, spectrum: ptr<f32>, bins: i32, wave: ptr<
         }
     }
     e.s.loudness = loudness
+}
+
+# Raw audio for the sketch: n samples from -1 to 1, one channel, at `rate` samples a second.
+# The library works out the waveform, the spectrum and the loudness. Call it from the thread
+# that draws, with audio copied out of the audio thread.
+@flow_api
+function mural_samples(e: ptr<Embedded>, samples: ptr<f32>, n: i32, rate: f64) -> void {
+    if n <= 0 or rate <= 0.0 {
+        return
+    }
+    if not e.has_snd {
+        e.snd = sound_new()
+        e.has_snd = true
+    }
+    sound_feed(&e.snd, &e.s, samples, n, rate)
 }

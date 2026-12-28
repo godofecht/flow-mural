@@ -1,0 +1,18 @@
+# Draws the sound a host sends: a spectrum, a waveform and a level. With no sound it is still.
+# Library:  bin/mural embed examples/listen.flow listen.dylib   then mural_samples from the host
+import mural.sketch { Sketch }
+import mural.window { run }
+import mural.canvas { Canvas, background }
+import mural.viz { meter, scope, spectrum_bars }
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.background(0x10131a)
+    s.spectrum_bars(20.0, 20.0, 512.0, 200.0, 64)
+    s.scope(20.0, 240.0, 512.0, 120.0)
+    s.meter(s.loudness, 560.0, 20.0, 20.0, 340.0)
+}
+
+function main() -> i32 {
+    return run(640, 400, "Listen", draw)
+}

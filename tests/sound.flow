@@ -1,0 +1,139 @@
+# Checks for the sound analysis.
+import mural.sketch { Sketch, sketch_new, sketch_free, spectrum_at, SPECTRUM_BINS, WAVE_SAMPLES }
+import mural.sound { Sound, sound_new, sound_free, sound_feed, sound_fall, fft, spectrum_pos, spectrum_hz, beat, beat_count, beat_pulse }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function sin(x: f64) -> f64
+}
+
+function close(a: f64, b: f64, tol: f64) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+# n samples of sines at 48 kHz: hz1 at amp1 and hz2 at amp2.
+function tone(n: i32, hz1: f64, amp1: f64, hz2: f64, amp2: f64) -> ptr<f32> {
+    let out: ptr<f32> = calloc(n as i64, 4) as ptr<f32>
+    for i in 0 to n {
+        let t: f64 = (i as f64) / 48000.0
+        out[i] = (amp1 * sin(6.283185307179586 * hz1 * t) + amp2 * sin(6.283185307179586 * hz2 * t)) as f32
+    }
+    return out
+}
+
+function peak(s: ptr<Sketch>, from: i32, to_bin: i32) -> i32 {
+    let mut best: i32 = from
+    for i in from to to_bin {
+        if s.spectrum[i] > s.spectrum[best] {
+            best = i
+        }
+    }
+    return best
+}
+
+test "the transform of one cycle of a cosine has one line" {
+    let re: ptr<f64> = calloc(8, 8) as ptr<f64>
+    let im: ptr<f64> = calloc(8, 8) as ptr<f64>
+    let c: array<f64, 8> = [1.0, 0.7071067811865476, 0.0, -0.7071067811865476, -1.0, -0.7071067811865476, 0.0, 0.7071067811865476]
+    for i in 0 to 8 {
+        re[i] = c[i]
+    }
+    fft(re, im, 8)
+    expect close(re[1], 4.0, 0.000001) and close(re[7], 4.0, 0.000001)
+    expect close(re[0], 0.0, 0.000001) and close(re[2], 0.0, 0.000001) and close(re[4], 0.0, 0.000001)
+    expect close(im[1], 0.0, 0.000001)
+}
+
+test "a full-scale sine reads 1 at its pitch and nothing far away" {
+    let mut s: Sketch = sketch_new(64, 64, 1.0)
+    let mut snd: Sound = sound_new()
+    snd.sound_feed(&s, tone(4096, 1000.0, 1.0, 0.0, 0.0), 4096, 48000.0)
+    let at: i32 = peak(&s, 0, SPECTRUM_BINS)
+    let want: i32 = (spectrum_pos(1000.0) * 255.0 + 0.5) as i32
+    expect at >= want - 1 and at <= want + 1
+    expect s.spectrum[at] > 0.97
+    expect s.spectrum[20] < 0.25
+    expect s.spectrum[240] < 0.25
+    expect close(s.loudness, 1.0, 0.03)
+    sound_free(&snd)
+    sketch_free(&s)
+}
+
+test "half the size reads 6 decibels lower" {
+    let mut s: Sketch = sketch_new(64, 64, 1.0)
+    let mut snd: Sound = sound_new()
+    snd.sound_feed(&s, tone(4096, 1000.0, 0.5, 0.0, 0.0), 4096, 48000.0)
+    let at: i32 = peak(&s, 0, SPECTRUM_BINS)
+    expect close(s.spectrum[at], 1.0 - 6.02 / 72.0, 0.02)
+    expect close(s.loudness, 0.5, 0.03)
+    sound_free(&snd)
+    sketch_free(&s)
+}
+
+test "two tones give two peaks" {
+    let mut s: Sketch = sketch_new(64, 64, 1.0)
+    let mut snd: Sound = sound_new()
+    snd.sound_feed(&s, tone(4096, 200.0, 0.5, 5000.0, 0.25), 4096, 48000.0)
+    let low: i32 = (spectrum_pos(200.0) * 255.0 + 0.5) as i32
+    let high: i32 = (spectrum_pos(5000.0) * 255.0 + 0.5) as i32
+    let a: i32 = peak(&s, 0, 128)
+    let b: i32 = peak(&s, 150, SPECTRUM_BINS)
+    expect a >= low - 2 and a <= low + 2
+    expect b >= high - 1 and b <= high + 1
+    expect s.spectrum[a] > s.spectrum[b]
+    expect s.spectrum[(a + b) / 2] < s.spectrum[b] - 0.3
+    sound_free(&snd)
+    sketch_free(&s)
+}
+
+test "silence reads zero, and a level falls after the sound stops" {
+    let mut s: Sketch = sketch_new(64, 64, 1.0)
+    let mut snd: Sound = sound_new()
+    let quiet: ptr<f32> = calloc(4096, 4) as ptr<f32>
+    snd.sound_feed(&s, quiet, 4096, 48000.0)
+    expect s.loudness == 0.0
+    expect s.spectrum[peak(&s, 0, SPECTRUM_BINS)] == 0.0
+    snd.sound_feed(&s, tone(4096, 1000.0, 1.0, 0.0, 0.0), 4096, 48000.0)
+    let at: i32 = peak(&s, 0, SPECTRUM_BINS)
+    let top: f64 = s.spectrum[at]
+    snd.sound_feed(&s, quiet, 4096, 48000.0)
+    expect s.spectrum[at] < top and s.spectrum[at] > top * 0.7
+    for i in 0 to 80 {
+        snd.sound_feed(&s, quiet, 4096, 48000.0)
+    }
+    expect s.spectrum[at] == 0.0
+    expect s.loudness < 0.001
+    sound_free(&snd)
+    sketch_free(&s)
+}
+
+test "the waveform is the newest samples, across small feeds" {
+    let mut s: Sketch = sketch_new(64, 64, 1.0)
+    let mut snd: Sound = sound_new()
+    let ramp: ptr<f32> = calloc(3000, 4) as ptr<f32>
+    for i in 0 to 3000 {
+        ramp[i] = ((i as f64) / 3000.0) as f32
+    }
+    let mut done: i32 = 0
+    while done < 3000 {
+        snd.sound_feed(&s, &ramp[done], 100, 48000.0)
+        done = done + 100
+    }
+    expect close(s.wave[WAVE_SAMPLES - 1], 2999.0 / 3000.0, 0.0001)
+    expect close(s.wave[0], (3000.0 - 512.0) / 3000.0, 0.0001)
+    sound_free(&snd)
+    sketch_free(&s)
+}
+
+test "the pitch scale runs from 30 Hz to 16 kHz" {
+    expect close(spectrum_hz(0.0), 30.0, 0.001)
+    expect close(spectrum_hz(1.0), 16000.0, 0.01)
+    expect close(spectrum_pos(spectrum_hz(0.37)), 0.37, 0.000001)
+}
+
+test "the beat clock" {
+    expect close(beat(0.25, 120.0), 0.5, 0.000001)
+    expect beat_count(1.75, 120.0) == 3
+    expect close(beat_pulse(1.0, 120.0, 6.0), 1.0, 0.000001)
+    expect beat_pulse(1.4, 120.0, 6.0) < 0.02
+}

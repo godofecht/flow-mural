@@ -63,8 +63,8 @@ export function scope(s: ptr<Sketch>, x: f64, y: f64, w: f64, h: f64) -> void {
     c.restore()
 }
 
-# The spectrum as `bars` bars in a box. Low pitches are on the left and take more room, the way
-# the ear hears them.
+# The spectrum as `bars` bars in a box, low pitches on the left. The spectrum of a sketch is on a
+# pitch scale already, so each octave takes the same room.
 export function spectrum_bars(s: ptr<Sketch>, x: f64, y: f64, w: f64, h: f64, bars: i32) -> void {
     let c: ptr<Canvas> = &s.c
     c.save()
@@ -76,7 +76,7 @@ export function spectrum_bars(s: ptr<Sketch>, x: f64, y: f64, w: f64, h: f64, ba
     c.fill_with(c.linear(0.0, y + h, 0.0, y).stop(0.0, theme_accent(), 0.55).stop(1.0, theme_accent(), 1.0))
     for i in 0 to bars {
         let t: f64 = ((i as f64) + 0.5) / (bars as f64)
-        let mut v: f64 = s.spectrum_at(t * t)
+        let mut v: f64 = s.spectrum_at(t)
         if v < 0.0 {
             v = 0.0
         }

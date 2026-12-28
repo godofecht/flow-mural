@@ -107,9 +107,11 @@ hosts the library from `mural embed`.
 | --- | --- |
 | `canvas`, `shapes`, `gradients` | Fills, strokes, dashes, caps, joins, transforms, save and restore, 17 blend modes, linear, radial and conic gradients, rectangles, round rectangles, circles, arcs, pies, rings, polygons, stars and free paths |
 | `clip` | Clips from rectangles, any shapes and text, nested |
+| `image`, `png`, `png_save` | PNG and PPM pictures, drawn whole or in parts, and saved as PNG |
 | `text`, `font` | Two built-in faces of Barlow, any TrueType file, alignment, tracking, word wrap |
 | `anim` | 31 easings, tweens, springs, key frame tracks, stagger |
 | `fx`, `fx_color` | Blur, bloom, feedback, color split, pixelate, grade, vignette, grain, posterize, invert, CRT |
+| `sound` | A waveform, a spectrum and a loudness from raw samples, and a beat clock |
 | `widgets`, `viz`, `panel` | Knob, slider, toggle, button, XY pad, meter, scope, spectrum bars, a panel of named values, themes |
 | `sketch`, `window`, `embed` | The sketch loop, pointer and keys, named values, the window, the C interface |
 
@@ -127,7 +129,7 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | 26 composite modes | 17 |
 | Clipping | Done, and text can be a clip |
 | Path booleans, hit testing | Missing |
-| Images | PPM only. PNG is missing |
+| Images | PNG and PPM, whole or in parts. JPEG is missing |
 | Shadows | Missing. Blur and bloom cover glow |
 | Fonts and text | Done for one line and wrapped text. Kerning, paragraphs, markdown and text input are missing |
 | 7 post effects | All 7, and blur, feedback, posterize and invert |
@@ -139,7 +141,7 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | Headless render, frame capture | Done |
 | Live reload | Through `flow jit --hot-reload`. Not yet tried in this project |
 | Plugin embedding | A C library, and a YUI component with a model |
-| Audio input, spectrum, beat clock | The sketch has spectrum and wave data that a host fills. Microphone input is missing |
+| Audio data, spectrum, beat clock | Done from samples that a host sends. Microphone input and playback are missing |
 | MIDI, Ableton Link, video, camera, gamepad, motion | Missing |
 | Offscreen 3D, Gaussian splats | Missing |
 | Node graph editor, waveform editor | Missing |
@@ -170,8 +172,8 @@ silicon laptop, across runs:
 ## Tests
 
 ```
-flow test              50 checks of pixels, motion, effects, text, controls and clips
-sh tests/embed.sh      a C program loads a sketch library
+flow test              67 checks of pixels, motion, effects, text, controls, clips, pictures and sound
+sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
 ```
