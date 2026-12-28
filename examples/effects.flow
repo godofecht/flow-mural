@@ -1,6 +1,7 @@
 # Eight tiles, one effect each. Run: flow record examples/effects.flow --frames 1 --out out
 import mural.base { hsl, TAU }
-import mural.sketch { Sketch, sketch_open, frame }
+import mural.sketch { Sketch }
+import mural.window { run }
 import mural.canvas { Canvas, background, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_with, linear, radial }
 import mural.paint { stop }
 import mural.shapes { rect, circle, star, ring }
@@ -29,8 +30,9 @@ function scene(c: ptr<Canvas>, w: f64, h: f64, label: string) -> void {
     c.text(label, w * 0.5, h - 22.0)
 }
 
-function draw(s: ptr<Sketch>, which: i32) -> void {
+function draw(s: ptr<Sketch>) -> void {
     let c: ptr<Canvas> = &s.c
+    let which: i32 = (s.frame_count - 1) % 8
     if which == 0 {
         scene(c, s.width, s.height, "plain")
     } elif which == 1 {
@@ -60,9 +62,5 @@ function draw(s: ptr<Sketch>, which: i32) -> void {
 }
 
 function main() -> i32 {
-    let mut s: Sketch = sketch_open(360, 240, "Effects")
-    while s.frame() {
-        draw(&s, (s.frame_count - 1) % 8)
-    }
-    return 0
+    return run(360, 240, "Effects", draw)
 }

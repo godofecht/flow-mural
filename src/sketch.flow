@@ -1,136 +1,267 @@
 # @module mural.sketch
-# A window with a canvas and a frame loop. A sketch is a `main` that opens a Sketch and draws
-# while `frame` returns true:
+# A Sketch is what a draw function works with: the canvas, the size, the time, the pointer, the
+# controls and the sound. The same draw function runs in a window (mural.window), in a recording
+# and inside another program (mural.embed), because all three fill in the same Sketch.
 #
-#     let mut s: Sketch = sketch_open(640, 400, "Rings")
-#     while s.frame() {
-#         draw(&s)
+#     function draw(s: ptr<Sketch>) -> void {
+#         let c: ptr<Canvas> = &s.c
+#         let speed: f64 = s.param("Speed", 0.4, 0.0, 3.0)
+#         c.background(0x0b0d12)
+#         c.circle(s.width * 0.5, s.height * 0.5, 40.0 + 20.0 * sin(s.time * speed))
 #     }
-#
-# Keep the drawing in a function of its own. `flow jit --hot-reload` then swaps it in while the
-# window stays open. `flow record` runs the same program with no window and a clock that moves
-# by one frame at a time, so a recording is the same on every run.
 
-import "stdlib/gfx.flow"
 import .canvas { Canvas, canvas_new, canvas_free, begin_frame }
-import .surface { surface_to_rgb }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
+    function strcmp(a: string, b: string) -> i32
+    function strncpy(d: ptr<u8>, s: string, n: i64) -> ptr<u8>
 }
 
+export const PARAM_MAX: i32 = 64
+export const PARAM_NAME: i32 = 32
+export const SPECTRUM_BINS: i32 = 256
+export const WAVE_SAMPLES: i32 = 512
+export const KEY_SLOTS: i32 = 256
+
+# Key codes for `key_down`.
+export const K_RETURN: i32 = 36
+export const K_TAB: i32 = 48
+export const K_SPACE: i32 = 49
+export const K_SHIFT: i32 = 56
+export const K_LEFT: i32 = 123
+export const K_RIGHT: i32 = 124
+export const K_DOWN: i32 = 125
+export const K_UP: i32 = 126
+
 export struct Sketch {
-    g: Gfx,
     c: Canvas,
-    rgb: ptr<u8>,
     width: f64,
     height: f64,
-    fps: i32,
     frame_count: i32,
     time: f64,
     dt: f64,
-    start_ms: f64,
     mouse_x: f64,
     mouse_y: f64,
     mouse_down: bool,
     mouse_pressed: bool,
     mouse_released: bool,
     wheel: f64,
+    keys: ptr<u8>,
+    param_count: i32,
+    param_names: ptr<u8>,
+    param_value: ptr<f64>,
+    param_min: ptr<f64>,
+    param_max: ptr<f64>,
+    param_start: ptr<f64>,
+    spectrum: ptr<f64>,
+    wave: ptr<f64>,
+    loudness: f64,
+    window: ptr<void>,
+    rgb: ptr<u8>,
+    fps: i32,
+    start_ms: f64,
     wheel_total: i32,
-    open: bool
+    open: bool,
+    panel: bool,
+    ui_active: i32,
+    ui_from: f64,
+    ui_value: f64,
+    ui_click_id: i32,
+    ui_click_time: f64,
+    user: ptr<void>
 }
 
-# Opens a window of w by h points and returns the sketch. Drawing goes to `s.c`.
-export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
-    let g: Gfx = gfx_open_hidpi(w, h, title, 0)
-    let m: GfxMetrics = gfx_metrics(g)
-    let mut scale: f64 = m.scale
-    if scale < 1.0 {
-        scale = 1.0
-    }
-    let c: Canvas = canvas_new(w, h, scale)
-    let bytes: i64 = (c.s.w as i64) * (c.s.h as i64) * 3
+# A sketch with no window, w by h points. A host fills in the time and the pointer with
+# `sketch_step` before each draw.
+export function sketch_new(w: i32, h: i32, scale: f64) -> Sketch {
     return Sketch {
-        g: g,
-        c: c,
-        rgb: calloc(bytes, 1) as ptr<u8>,
+        c: canvas_new(w, h, scale),
         width: w as f64,
         height: h as f64,
-        fps: 60,
         frame_count: 0,
         time: 0.0,
         dt: 0.0,
-        start_ms: -1.0,
         mouse_x: 0.0,
         mouse_y: 0.0,
         mouse_down: false,
         mouse_pressed: false,
         mouse_released: false,
         wheel: 0.0,
+        keys: calloc(KEY_SLOTS as i64, 1) as ptr<u8>,
+        param_count: 0,
+        param_names: calloc((PARAM_MAX * PARAM_NAME) as i64, 1) as ptr<u8>,
+        param_value: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
+        param_min: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
+        param_max: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
+        param_start: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
+        spectrum: calloc(SPECTRUM_BINS as i64, 8) as ptr<f64>,
+        wave: calloc(WAVE_SAMPLES as i64, 8) as ptr<f64>,
+        loudness: 0.0,
+        window: null,
+        rgb: null,
+        fps: 60,
+        start_ms: -1.0,
         wheel_total: 0,
-        open: true
+        open: true,
+        panel: false,
+        ui_active: 0,
+        ui_from: 0.0,
+        ui_value: 0.0,
+        ui_click_id: 0,
+        ui_click_time: -1.0,
+        user: null
     }
 }
 
-# Shows what was drawn, waits for the next frame and reads the input. Returns false when the
-# window is closed or Escape is pressed. The canvas settings start fresh and the picture stays.
-export function frame(s: ptr<Sketch>) -> bool {
-    if not s.open {
-        return false
+export function sketch_free(s: ptr<Sketch>) -> void {
+    canvas_free(&s.c)
+    free(s.keys as ptr<void>)
+    free(s.param_names as ptr<void>)
+    free(s.param_value as ptr<void>)
+    free(s.param_min as ptr<void>)
+    free(s.param_max as ptr<void>)
+    free(s.param_start as ptr<void>)
+    free(s.spectrum as ptr<void>)
+    free(s.wave as ptr<void>)
+    if s.rgb != null {
+        free(s.rgb as ptr<void>)
     }
-    if s.frame_count > 0 {
-        surface_to_rgb(&s.c.s, s.rgb)
-        gfx_blit_rgb(s.g, 0, 0, s.c.s.w, s.c.s.h, s.rgb)
-        gfx_present(s.g)
-        gfx_wait_frame(s.g, s.fps)
+}
+
+# Gives the sketch a new size. The picture starts empty and the controls keep their values.
+export function sketch_resize(s: ptr<Sketch>, w: i32, h: i32, scale: f64) -> void {
+    canvas_free(&s.c)
+    s.c = canvas_new(w, h, scale)
+    s.width = w as f64
+    s.height = h as f64
+    if s.rgb != null {
+        free(s.rgb as ptr<void>)
+        s.rgb = null
     }
-    if not gfx_frame_pump(s.g) {
-        s.open = false
-        gfx_close(s.g)
-        return false
+}
+
+# Starts a frame at `time` seconds with the pointer at x, y. The canvas settings start fresh and
+# the picture stays.
+export function sketch_step(s: ptr<Sketch>, time: f64, x: f64, y: f64, down: bool, wheel: f64) -> void {
+    let mut dt: f64 = time - s.time
+    if s.frame_count == 0 or dt < 0.0 {
+        dt = 0.0
     }
-    let now: f64 = gfx_time_ms(s.g)
-    if s.start_ms < 0.0 {
-        s.start_ms = now
+    if dt > 0.1 {
+        dt = 0.1
     }
-    let t: f64 = (now - s.start_ms) / 1000.0
-    s.dt = t - s.time
-    if s.dt < 0.0 {
-        s.dt = 0.0
-    }
-    if s.dt > 0.1 {
-        s.dt = 0.1
-    }
-    s.time = t
-    let mo: Mouse = gfx_mouse(s.g)
-    s.mouse_x = (mo.x as f64) / s.c.scale
-    s.mouse_y = (mo.y as f64) / s.c.scale
-    let down: bool = mo.left != 0
+    s.dt = dt
+    s.time = time
+    s.mouse_x = x
+    s.mouse_y = y
     s.mouse_pressed = down and not s.mouse_down
     s.mouse_released = s.mouse_down and not down
     s.mouse_down = down
-    s.wheel = (mo.wheel - s.wheel_total) as f64
-    s.wheel_total = mo.wheel
+    s.wheel = wheel
     s.frame_count = s.frame_count + 1
     begin_frame(&s.c)
+}
+
+# ---- controls -------------------------------------------------------------------------------------
+
+function param_find(s: ptr<Sketch>, name: string) -> i32 {
+    for i in 0 to s.param_count {
+        if strcmp((&s.param_names[i * PARAM_NAME]) as string, name) == 0 {
+            return i
+        }
+    }
+    return -1
+}
+
+# A named control with a start value and a range. The first call adds it and later calls read
+# it. A window shows it as a slider, and a host such as Kahlo or a YUI file can set it by name.
+export function param(s: ptr<Sketch>, name: string, start: f64, lo: f64, hi: f64) -> f64 {
+    let mut i: i32 = param_find(s, name)
+    if i < 0 {
+        if s.param_count >= PARAM_MAX {
+            return start
+        }
+        i = s.param_count
+        strncpy(&s.param_names[i * PARAM_NAME], name, (PARAM_NAME - 1) as i64)
+        s.param_value[i] = start
+        s.param_start[i] = start
+        s.param_min[i] = lo
+        s.param_max[i] = hi
+        s.param_count = s.param_count + 1
+    }
+    return s.param_value[i]
+}
+
+# Sets a control by name. Returns false when no control has that name yet.
+export function param_set(s: ptr<Sketch>, name: string, value: f64) -> bool {
+    let i: i32 = param_find(s, name)
+    if i < 0 {
+        return false
+    }
+    let mut v: f64 = value
+    if v < s.param_min[i] {
+        v = s.param_min[i]
+    }
+    if v > s.param_max[i] {
+        v = s.param_max[i]
+    }
+    s.param_value[i] = v
     return true
 }
 
-# True while the key with this code is held. Codes are the KEY_ constants of stdlib/gfx.flow.
-export function key_down(s: ptr<Sketch>, code: i32) -> bool {
-    return gfx_key_down(s.g, code)
+export function param_name(s: ptr<Sketch>, i: i32) -> string {
+    return (&s.param_names[i * PARAM_NAME]) as string
 }
 
-# Frames for each second. The default is 60.
-export function frame_rate(s: ptr<Sketch>, fps: i32) -> void {
-    s.fps = fps
-}
+# ---- sound ----------------------------------------------------------------------------------------
 
-# Stops the loop. The next call of `frame` returns false.
-export function quit(s: ptr<Sketch>) -> void {
-    if s.open {
-        s.open = false
-        gfx_close(s.g)
+# The level of the sound at x, from 0 (lowest pitch) to 1 (highest), as a number from 0 to 1.
+export function spectrum_at(s: ptr<Sketch>, x: f64) -> f64 {
+    let mut p: f64 = x * ((SPECTRUM_BINS - 1) as f64)
+    if p < 0.0 {
+        p = 0.0
     }
+    if p > (SPECTRUM_BINS - 1) as f64 {
+        p = (SPECTRUM_BINS - 1) as f64
+    }
+    let i: i32 = p as i32
+    let mut j: i32 = i + 1
+    if j > SPECTRUM_BINS - 1 {
+        j = SPECTRUM_BINS - 1
+    }
+    let t: f64 = p - (i as f64)
+    return s.spectrum[i] * (1.0 - t) + s.spectrum[j] * t
+}
+
+# The waveform at x, from 0 (oldest) to 1 (newest), as a number from -1 to 1.
+export function wave_at(s: ptr<Sketch>, x: f64) -> f64 {
+    let mut p: f64 = x * ((WAVE_SAMPLES - 1) as f64)
+    if p < 0.0 {
+        p = 0.0
+    }
+    if p > (WAVE_SAMPLES - 1) as f64 {
+        p = (WAVE_SAMPLES - 1) as f64
+    }
+    let i: i32 = p as i32
+    let mut j: i32 = i + 1
+    if j > WAVE_SAMPLES - 1 {
+        j = WAVE_SAMPLES - 1
+    }
+    let t: f64 = p - (i as f64)
+    return s.wave[i] * (1.0 - t) + s.wave[j] * t
+}
+
+# True when the pointer is inside the rectangle.
+export function hover(s: ptr<Sketch>, x: f64, y: f64, w: f64, h: f64) -> bool {
+    return s.mouse_x >= x and s.mouse_y >= y and s.mouse_x < x + w and s.mouse_y < y + h
+}
+
+# True while the key with this code is held.
+export function key_down(s: ptr<Sketch>, code: i32) -> bool {
+    if code < 0 or code >= KEY_SLOTS {
+        return false
+    }
+    return s.keys[code] != 0
 }

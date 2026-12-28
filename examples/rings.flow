@@ -2,7 +2,8 @@
 # Window:  flow gfx examples/rings.flow
 # Frames:  flow record examples/rings.flow --frames 60 --out out
 import mural.base { hsl, TAU }
-import mural.sketch { Sketch, sketch_open, frame }
+import mural.sketch { Sketch, param }
+import mural.window { run }
 import mural.canvas { Canvas, background, fill_a, no_fill, stroke_a, stroke_width, no_stroke, blend_mode }
 import mural.blend { BLEND_ADD, BLEND_NORMAL }
 import mural.shapes { rect, circle }
@@ -15,19 +16,21 @@ extern {
 
 function draw(s: ptr<Sketch>) -> void {
     let c: ptr<Canvas> = &s.c
+    let speed: f64 = s.param("Speed", 1.0, 0.0, 4.0)
+    let fade: f64 = s.param("Fade", 0.08, 0.01, 1.0)
     if s.frame_count == 1 {
         c.background(0x0b0d12)
     }
     # A thin veil over the last frame fades the trails.
     c.no_stroke()
-    c.fill_a(0x0b0d12, 0.08)
+    c.fill_a(0x0b0d12, fade)
     c.rect(0.0, 0.0, s.width, s.height)
 
     c.no_fill()
     c.blend_mode(BLEND_ADD)
     for i in 0 to 9 {
         let k: f64 = (i as f64) / 9.0
-        let a: f64 = s.time * (0.6 + k) + k * TAU
+        let a: f64 = s.time * speed * (0.6 + k) + k * TAU
         let x: f64 = s.width * 0.5 + cos(a) * 150.0 * (0.4 + k * 0.6)
         let y: f64 = s.height * 0.5 + sin(a * 1.3) * 100.0
         c.stroke_a(hsl(k * 0.6 + s.time * 0.05, 0.85, 0.6), 0.8)
@@ -42,9 +45,5 @@ function draw(s: ptr<Sketch>) -> void {
 }
 
 function main() -> i32 {
-    let mut s: Sketch = sketch_open(640, 400, "Rings")
-    while s.frame() {
-        draw(&s)
-    }
-    return 0
+    return run(640, 400, "Rings", draw)
 }

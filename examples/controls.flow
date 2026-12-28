@@ -1,0 +1,68 @@
+# Knobs, a slider, a switch, a button and an XY pad, with a scope, a meter and a spectrum.
+# Window:  flow gfx examples/controls.flow      (Tab shows the sliders of the named controls)
+import mural.base { TAU }
+import mural.sketch { Sketch, param, SPECTRUM_BINS, WAVE_SAMPLES }
+import mural.window { run }
+import mural.canvas { Canvas, background, fill, fill_a, no_stroke }
+import mural.text { text, text_size, text_font }
+import mural.font { FONT_BOLD }
+import mural.widgets { knob, slider, toggle, button, xy_pad }
+import mural.viz { meter, scope, spectrum_bars }
+
+extern {
+    function sin(x: f64) -> f64
+    function exp(x: f64) -> f64
+}
+
+let mut cutoff: f64 = 0.45
+let mut reso: f64 = 0.3
+let mut drive: f64 = 0.6
+let mut mix_amount: f64 = 50.0
+let mut bypass: bool = false
+let mut pad_x: f64 = 0.35
+let mut pad_y: f64 = 0.6
+let mut taps: i32 = 0
+
+# Stands in for a real signal: a tone whose pitch follows the pad.
+function fake_sound(s: ptr<Sketch>) -> void {
+    let pitch: f64 = 4.0 + pad_x * 28.0
+    for i in 0 to WAVE_SAMPLES {
+        let t: f64 = (i as f64) / (WAVE_SAMPLES as f64)
+        s.wave[i] = sin(t * TAU * pitch + s.time * 6.0) * (0.25 + 0.7 * pad_y) * (0.6 + 0.4 * sin(t * TAU * 2.0))
+    }
+    for i in 0 to SPECTRUM_BINS {
+        let x: f64 = (i as f64) / (SPECTRUM_BINS as f64)
+        let d: f64 = (x - cutoff * cutoff) * (6.0 + reso * 30.0)
+        s.spectrum[i] = exp(-d * d) * (0.5 + 0.5 * drive) + 0.08 * (1.0 - x)
+    }
+    s.loudness = 0.3 + 0.6 * pad_y * (0.5 + 0.5 * sin(s.time * 3.0))
+}
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.background(0x10131a)
+    fake_sound(s)
+    c.no_stroke()
+    c.fill(0xf2f2f2)
+    c.text_font(FONT_BOLD)
+    c.text_size(18.0)
+    c.text("Filter", 24.0, 36.0)
+
+    s.knob("Cutoff", &cutoff, 0.0, 1.0, 0.45, 60.0, 96.0, 28.0)
+    s.knob("Reso", &reso, 0.0, 1.0, 0.3, 140.0, 96.0, 28.0)
+    s.knob("Drive", &drive, 0.0, 1.0, 0.6, 220.0, 96.0, 28.0)
+    s.slider("Mix", &mix_amount, 0.0, 100.0, 50.0, 24.0, 156.0, 230.0)
+    s.toggle("Bypass", &bypass, 24.0, 204.0)
+    if s.button("Tap", 170.0, 200.0, 84.0, 28.0) {
+        taps = taps + 1
+    }
+    s.xy_pad(&pad_x, &pad_y, 280.0, 60.0, 150.0, 150.0)
+    s.scope(450.0, 60.0, 170.0, 70.0)
+    s.spectrum_bars(450.0, 140.0, 170.0, 70.0, 24)
+    s.meter(s.loudness, 600.0, 226.0, 8.0, 60.0)
+    s.meter(s.loudness * 0.8, 584.0, 226.0, 8.0, 60.0)
+}
+
+function main() -> i32 {
+    return run(640, 300, "Controls", draw)
+}

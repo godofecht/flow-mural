@@ -1,0 +1,106 @@
+# @module mural.window
+# Runs a sketch in a window. Two ways to write the loop:
+#
+#     function main() -> i32 {
+#         return run(640, 400, "Rings", draw)
+#     }
+#
+# or, to keep the loop in your own hands:
+#
+#     let mut s: Sketch = sketch_open(640, 400, "Rings")
+#     while s.frame() {
+#         draw(&s)
+#     }
+#
+# `flow gfx` opens the window. `flow record` runs the same program with no window and a clock
+# that moves one frame at a time, so a recording is the same on every run. With
+# `flow jit --hot-reload` an edit to the draw function shows while the window stays open.
+
+import "stdlib/gfx.flow"
+import .sketch { Sketch, sketch_new, sketch_step, K_TAB }
+import .surface { surface_to_rgb }
+import .panel { panel_draw }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+}
+
+# Opens a window of w by h points.
+export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
+    let g: Gfx = gfx_open_hidpi(w, h, title, 0)
+    let m: GfxMetrics = gfx_metrics(g)
+    let mut scale: f64 = m.scale
+    if scale < 1.0 {
+        scale = 1.0
+    }
+    let mut s: Sketch = sketch_new(w, h, scale)
+    s.window = g.ctx
+    s.rgb = calloc((s.c.s.w as i64) * (s.c.s.h as i64) * 3, 1) as ptr<u8>
+    return s
+}
+
+# Shows what was drawn, waits for the next frame and reads the input. Returns false when the
+# window is closed or Escape is pressed.
+export function frame(s: ptr<Sketch>) -> bool {
+    if not s.open {
+        return false
+    }
+    let g: Gfx = Gfx { ctx: s.window }
+    if s.frame_count > 0 {
+        if s.panel {
+            panel_draw(s)
+        }
+        surface_to_rgb(&s.c.s, s.rgb)
+        gfx_blit_rgb(g, 0, 0, s.c.s.w, s.c.s.h, s.rgb)
+        gfx_present(g)
+        gfx_wait_frame(g, s.fps)
+    }
+    if not gfx_frame_pump(g) {
+        s.open = false
+        gfx_close(g)
+        return false
+    }
+    let now: f64 = gfx_time_ms(g)
+    if s.start_ms < 0.0 {
+        s.start_ms = now
+    }
+    let mo: Mouse = gfx_mouse(g)
+    let was_tab: bool = s.keys[K_TAB] != 0
+    for k in 0 to 128 {
+        if gfx_key_down(g, k) {
+            s.keys[k] = 1
+        } else {
+            s.keys[k] = 0
+        }
+    }
+    # Tab shows and hides the sliders of the controls.
+    if s.keys[K_TAB] != 0 and not was_tab {
+        s.panel = not s.panel
+    }
+    let wheel: f64 = (mo.wheel - s.wheel_total) as f64
+    s.wheel_total = mo.wheel
+    sketch_step(s, (now - s.start_ms) / 1000.0, (mo.x as f64) / s.c.scale, (mo.y as f64) / s.c.scale, mo.left != 0, wheel)
+    return true
+}
+
+# Opens a window and calls draw for every frame until the window closes.
+export function run(w: i32, h: i32, title: string, draw: (ptr<Sketch>) -> void) -> i32 {
+    let mut s: Sketch = sketch_open(w, h, title)
+    while frame(&s) {
+        draw(&s)
+    }
+    return 0
+}
+
+# Frames for each second. The default is 60.
+export function frame_rate(s: ptr<Sketch>, fps: i32) -> void {
+    s.fps = fps
+}
+
+# Stops the loop. The next call of `frame` returns false.
+export function quit(s: ptr<Sketch>) -> void {
+    if s.open and s.window != null {
+        s.open = false
+        gfx_close(Gfx { ctx: s.window })
+    }
+}

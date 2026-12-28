@@ -1,0 +1,313 @@
+# @module mural.widgets
+# Controls drawn by the sketch itself: knob, slider, toggle, button and XY pad. Each call draws
+# the control and handles the pointer for it, and returns true in the frame where the value
+# changed. The value lives in your own variable.
+#
+#     if s.knob("Cutoff", &cutoff, 20.0, 20000.0, 1000.0, 80.0, 90.0, 28.0) { ... }
+#
+# Drag a knob up and down, hold Shift for fine steps, turn the wheel over it, and double-click
+# to go back to the start value.
+
+import .sketch { Sketch, hover, key_down, K_SHIFT }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width, line_cap, opacity }
+import .stroke { CAP_ROUND }
+import .shapes { round_rect, circle, arc, line }
+import .text { text, text_size, text_font, text_align, text_baseline, num, ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, BASE_MIDDLE, BASE_LINE }
+import .font { FONT_REGULAR, FONT_BOLD }
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+}
+
+let mut th_accent: i32 = 0xff5a8a
+let mut th_ink: i32 = 0xf2f2f2
+let mut th_track: i32 = 0x2a2f3a
+let mut th_face: i32 = 0x1a1e27
+
+# Sets the colours of the controls: the accent for values, the ink for text and marks, the track
+# behind a value and the face of buttons and pads.
+export function theme(accent: i32, ink: i32, track: i32, face: i32) -> void {
+    th_accent = accent
+    th_ink = ink
+    th_track = track
+    th_face = face
+}
+
+export function theme_dark() -> void {
+    theme(0xff5a8a, 0xf2f2f2, 0x2a2f3a, 0x1a1e27)
+}
+
+export function theme_light() -> void {
+    theme(0xd6336c, 0x1b1d22, 0xd9dce3, 0xf3f4f7)
+}
+
+export function theme_accent() -> i32 {
+    return th_accent
+}
+
+export function theme_ink() -> i32 {
+    return th_ink
+}
+
+export function theme_track() -> i32 {
+    return th_track
+}
+
+export function theme_face() -> i32 {
+    return th_face
+}
+
+function ui_id(kind: i32, x: f64, y: f64) -> i32 {
+    let h: i32 = kind * 7919 + ((x * 4.0) as i32) * 31337 + ((y * 4.0) as i32) * 6151
+    if h == 0 {
+        return 1
+    }
+    return h
+}
+
+# 0 idle, 1 pressed in this frame, 2 held, 3 let go in this frame.
+function ui_press(s: ptr<Sketch>, id: i32, inside: bool) -> i32 {
+    if s.ui_active == 0 and inside and s.mouse_pressed {
+        s.ui_active = id
+        return 1
+    }
+    if s.ui_active == id {
+        if s.mouse_down {
+            return 2
+        }
+        s.ui_active = 0
+        return 3
+    }
+    return 0
+}
+
+function ui_double(s: ptr<Sketch>, id: i32) -> bool {
+    let twice: bool = s.ui_click_id == id and s.time - s.ui_click_time < 0.35
+    s.ui_click_id = id
+    s.ui_click_time = s.time
+    if twice {
+        s.ui_click_id = 0
+    }
+    return twice
+}
+
+function clamp01(v: f64) -> f64 {
+    if v < 0.0 {
+        return 0.0
+    }
+    if v > 1.0 {
+        return 1.0
+    }
+    return v
+}
+
+function decimals_for(lo: f64, hi: f64) -> i32 {
+    let span: f64 = hi - lo
+    if span >= 100.0 {
+        return 0
+    }
+    if span >= 10.0 {
+        return 1
+    }
+    return 2
+}
+
+# A round knob with centre cx, cy and radius r. `start` is the value a double-click returns to.
+export function knob(s: ptr<Sketch>, label: string, value: ptr<f64>, lo: f64, hi: f64, start: f64, cx: f64, cy: f64, r: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(1, cx, cy)
+    let inside: bool = s.hover(cx - r, cy - r, r * 2.0, r * 2.0)
+    let before: f64 = value[0]
+    let mut n: f64 = clamp01((value[0] - lo) / (hi - lo))
+    let state: i32 = ui_press(s, id, inside)
+    if state == 1 {
+        if ui_double(s, id) {
+            n = clamp01((start - lo) / (hi - lo))
+            s.ui_active = 0
+        }
+        s.ui_from = s.mouse_y
+        s.ui_value = n
+    } elif state == 2 {
+        let mut reach: f64 = 160.0
+        if s.key_down(K_SHIFT) {
+            reach = 800.0
+        }
+        n = clamp01(s.ui_value + (s.ui_from - s.mouse_y) / reach)
+    } elif inside and s.ui_active == 0 and s.wheel != 0.0 {
+        n = clamp01(n + s.wheel * 0.01)
+    }
+    value[0] = lo + (hi - lo) * n
+    let a0: f64 = 2.356194490192345
+    let a1: f64 = 7.0685834705770345
+    let an: f64 = a0 + (a1 - a0) * n
+    c.save()
+    c.no_fill()
+    c.line_cap(CAP_ROUND)
+    c.stroke_width(r * 0.16)
+    c.stroke(th_track)
+    c.arc(cx, cy, r, a0, a1)
+    c.stroke(th_accent)
+    if n > 0.001 {
+        c.arc(cx, cy, r, a0, an)
+    }
+    c.no_stroke()
+    c.fill(th_face)
+    c.circle(cx, cy, r * 0.74)
+    c.stroke(th_ink)
+    c.stroke_width(r * 0.1)
+    c.line(cx + cos(an) * r * 0.32, cy + sin(an) * r * 0.32, cx + cos(an) * r * 0.62, cy + sin(an) * r * 0.62)
+    c.no_stroke()
+    c.text_font(FONT_REGULAR)
+    c.text_align(ALIGN_CENTER)
+    c.text_baseline(BASE_LINE)
+    c.text_size(11.0)
+    if state == 2 or (inside and s.ui_active == 0) {
+        c.fill(th_ink)
+        c.text(num(value[0], decimals_for(lo, hi)), cx, cy + r + 15.0)
+    } else {
+        c.fill_a(th_ink, 0.7)
+        c.text(label, cx, cy + r + 15.0)
+    }
+    c.restore()
+    return value[0] != before
+}
+
+# A horizontal slider of width w with its label above. `start` is the value a double-click
+# returns to.
+export function slider(s: ptr<Sketch>, label: string, value: ptr<f64>, lo: f64, hi: f64, start: f64, x: f64, y: f64, w: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(2, x, y)
+    let ty: f64 = y + 20.0
+    let inside: bool = s.hover(x - 6.0, y + 8.0, w + 12.0, 24.0)
+    let before: f64 = value[0]
+    let mut n: f64 = clamp01((value[0] - lo) / (hi - lo))
+    let state: i32 = ui_press(s, id, inside)
+    if state == 1 and ui_double(s, id) {
+        n = clamp01((start - lo) / (hi - lo))
+        s.ui_active = 0
+    } elif state == 1 or state == 2 {
+        n = clamp01((s.mouse_x - x) / w)
+    }
+    value[0] = lo + (hi - lo) * n
+    c.save()
+    c.no_stroke()
+    c.text_font(FONT_REGULAR)
+    c.text_size(11.0)
+    c.text_baseline(BASE_LINE)
+    c.text_align(ALIGN_LEFT)
+    c.fill_a(th_ink, 0.7)
+    c.text(label, x, y + 8.0)
+    c.text_align(ALIGN_RIGHT)
+    c.fill(th_ink)
+    c.text(num(value[0], decimals_for(lo, hi)), x + w, y + 8.0)
+    c.fill(th_track)
+    c.round_rect(x, ty - 2.0, w, 4.0, 2.0)
+    c.fill(th_accent)
+    c.round_rect(x, ty - 2.0, w * n, 4.0, 2.0)
+    c.fill(th_ink)
+    let mut grow: f64 = 6.0
+    if state == 2 or inside {
+        grow = 7.5
+    }
+    c.circle(x + w * n, ty, grow)
+    c.restore()
+    return value[0] != before
+}
+
+# A switch with its label to the right.
+export function toggle(s: ptr<Sketch>, label: string, on: ptr<bool>, x: f64, y: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(3, x, y)
+    let inside: bool = s.hover(x, y, 34.0, 20.0)
+    let state: i32 = ui_press(s, id, inside)
+    let mut changed: bool = false
+    if state == 3 and inside {
+        on[0] = not on[0]
+        changed = true
+    }
+    c.save()
+    c.no_stroke()
+    if on[0] {
+        c.fill(th_accent)
+    } else {
+        c.fill(th_track)
+    }
+    c.round_rect(x, y, 34.0, 20.0, 10.0)
+    c.fill(th_ink)
+    if on[0] {
+        c.circle(x + 24.0, y + 10.0, 7.0)
+    } else {
+        c.circle(x + 10.0, y + 10.0, 7.0)
+    }
+    c.text_font(FONT_REGULAR)
+    c.text_size(12.0)
+    c.text_align(ALIGN_LEFT)
+    c.text_baseline(BASE_MIDDLE)
+    c.fill_a(th_ink, 0.85)
+    c.text(label, x + 42.0, y + 10.0)
+    c.restore()
+    return changed
+}
+
+# A button. Returns true in the frame where a click ends inside it.
+export function button(s: ptr<Sketch>, label: string, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(4, x, y)
+    let inside: bool = s.hover(x, y, w, h)
+    let state: i32 = ui_press(s, id, inside)
+    c.save()
+    c.no_stroke()
+    if state == 2 and inside {
+        c.fill(th_accent)
+    } elif inside and s.ui_active == 0 {
+        c.fill(th_track)
+    } else {
+        c.fill(th_face)
+    }
+    c.round_rect(x, y, w, h, 7.0)
+    c.no_fill()
+    c.stroke_a(th_ink, 0.18)
+    c.stroke_width(1.0)
+    c.round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.5)
+    c.no_stroke()
+    c.fill(th_ink)
+    c.text_font(FONT_BOLD)
+    c.text_size(12.0)
+    c.text_align(ALIGN_CENTER)
+    c.text_baseline(BASE_MIDDLE)
+    c.text(label, x + w * 0.5, y + h * 0.5)
+    c.restore()
+    return state == 3 and inside
+}
+
+# A pad that sets two values at once, each from 0 to 1. vy grows upward.
+export function xy_pad(s: ptr<Sketch>, vx: ptr<f64>, vy: ptr<f64>, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(5, x, y)
+    let inside: bool = s.hover(x, y, w, h)
+    let bx: f64 = vx[0]
+    let by: f64 = vy[0]
+    let state: i32 = ui_press(s, id, inside)
+    if state == 1 or state == 2 {
+        vx[0] = clamp01((s.mouse_x - x) / w)
+        vy[0] = clamp01(1.0 - (s.mouse_y - y) / h)
+    }
+    let px: f64 = x + vx[0] * w
+    let py: f64 = y + (1.0 - vy[0]) * h
+    c.save()
+    c.no_stroke()
+    c.fill(th_face)
+    c.round_rect(x, y, w, h, 8.0)
+    c.stroke_a(th_ink, 0.14)
+    c.stroke_width(1.0)
+    c.line(px, y + 4.0, px, y + h - 4.0)
+    c.line(x + 4.0, py, x + w - 4.0, py)
+    c.no_stroke()
+    c.fill_a(th_accent, 0.25)
+    c.circle(px, py, 13.0)
+    c.fill(th_accent)
+    c.circle(px, py, 6.0)
+    c.restore()
+    return vx[0] != bx or vy[0] != by
+}

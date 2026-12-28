@@ -1,0 +1,27 @@
+# @module mural.panel
+# The panel of sliders that a window shows for the named controls of a sketch. Tab shows and
+# hides it. It needs no code in the sketch: every `s.param(...)` call gets a slider.
+
+import .sketch { Sketch, param_name }
+import .canvas { Canvas, begin_frame, save, restore, fill_a, no_stroke }
+import .shapes { round_rect }
+import .widgets { slider, theme_face }
+
+# Draws the panel over the picture and lets the pointer move the sliders.
+export function panel_draw(s: ptr<Sketch>) -> void {
+    if s.param_count == 0 {
+        return
+    }
+    let c: ptr<Canvas> = &s.c
+    begin_frame(c)
+    let w: f64 = 190.0
+    let row: f64 = 36.0
+    let x: f64 = s.width - w - 12.0
+    let y: f64 = 12.0
+    c.no_stroke()
+    c.fill_a(theme_face(), 0.92)
+    c.round_rect(x, y, w, row * (s.param_count as f64) + 14.0, 10.0)
+    for i in 0 to s.param_count {
+        s.slider(param_name(s, i), &s.param_value[i], s.param_min[i], s.param_max[i], s.param_start[i], x + 14.0, y + 10.0 + row * (i as f64), w - 28.0)
+    }
+}

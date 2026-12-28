@@ -1,0 +1,89 @@
+# @module mural.viz
+# Pictures of sound: a level meter, a scope for the waveform and bars for the spectrum. They read
+# the sound that the sketch holds, which comes from a microphone, a host or a test.
+
+import .sketch { Sketch, spectrum_at, wave_at }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, line_join, fill_with, linear }
+import .paint { stop }
+import .stroke { JOIN_ROUND }
+import .shapes { round_rect, rect, begin_path, move_to, line_to, end_path }
+import .widgets { theme_accent, theme_track, theme_face, theme_ink }
+
+# A vertical meter for a level from 0 to 1. The top fifth turns warm.
+export function meter(s: ptr<Sketch>, level: f64, x: f64, y: f64, w: f64, h: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    let mut v: f64 = level
+    if v < 0.0 {
+        v = 0.0
+    }
+    if v > 1.0 {
+        v = 1.0
+    }
+    c.save()
+    c.no_stroke()
+    c.fill(theme_track())
+    c.round_rect(x, y, w, h, w * 0.5)
+    if v > 0.004 {
+        c.fill_with(c.linear(0.0, y + h, 0.0, y).stop(0.0, theme_accent(), 1.0).stop(0.78, theme_accent(), 1.0).stop(1.0, 0xffd166, 1.0))
+        let mut bar: f64 = h * v
+        if bar < w {
+            bar = w
+        }
+        c.round_rect(x, y + h - bar, w, bar, w * 0.5)
+    }
+    c.restore()
+}
+
+# The waveform as a line across a box.
+export function scope(s: ptr<Sketch>, x: f64, y: f64, w: f64, h: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.save()
+    c.no_stroke()
+    c.fill(theme_face())
+    c.round_rect(x, y, w, h, 8.0)
+    c.no_fill()
+    c.stroke(theme_accent())
+    c.stroke_width(1.6)
+    c.line_join(JOIN_ROUND)
+    let steps: i32 = (w / 2.0) as i32
+    c.begin_path()
+    for i in 0 to (steps + 1) {
+        let t: f64 = (i as f64) / (steps as f64)
+        let mut v: f64 = s.wave_at(t)
+        if v < -1.0 {
+            v = -1.0
+        }
+        if v > 1.0 {
+            v = 1.0
+        }
+        c.line_to(x + 6.0 + (w - 12.0) * t, y + h * 0.5 - v * (h * 0.5 - 6.0))
+    }
+    c.end_path()
+    c.restore()
+}
+
+# The spectrum as `bars` bars in a box. Low pitches are on the left and take more room, the way
+# the ear hears them.
+export function spectrum_bars(s: ptr<Sketch>, x: f64, y: f64, w: f64, h: f64, bars: i32) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.save()
+    c.no_stroke()
+    c.fill(theme_face())
+    c.round_rect(x, y, w, h, 8.0)
+    let gap: f64 = 2.0
+    let bw: f64 = (w - 12.0 - gap * ((bars - 1) as f64)) / (bars as f64)
+    c.fill_with(c.linear(0.0, y + h, 0.0, y).stop(0.0, theme_accent(), 0.55).stop(1.0, theme_accent(), 1.0))
+    for i in 0 to bars {
+        let t: f64 = ((i as f64) + 0.5) / (bars as f64)
+        let mut v: f64 = s.spectrum_at(t * t)
+        if v < 0.0 {
+            v = 0.0
+        }
+        if v > 1.0 {
+            v = 1.0
+        }
+        let bh: f64 = 2.0 + (h - 14.0) * v
+        c.round_rect(x + 6.0 + (bw + gap) * (i as f64), y + h - 6.0 - bh, bw, bh, bw * 0.3)
+    }
+    c.restore()
+}
