@@ -14,6 +14,7 @@ export const PAINT_SOLID: i32 = 0
 export const PAINT_LINEAR: i32 = 1
 export const PAINT_RADIAL: i32 = 2
 export const PAINT_CONIC: i32 = 3
+export const PAINT_IMAGE: i32 = 4
 
 export const SPREAD_PAD: i32 = 0
 export const SPREAD_REPEAT: i32 = 1
@@ -49,14 +50,21 @@ export struct Paint {
     ic: f64,
     id: f64,
     ie: f64,
-    ig: f64
+    ig: f64,
+    tex: ptr<u8>,
+    tw: i32,
+    th: i32,
+    tx0: i32,
+    ty0: i32,
+    tx1: i32,
+    ty1: i32
 }
 
 export function paint_solid(color: i32, alpha: f64) -> Paint {
     let r: f64 = (((color >> 16) & 255) as f64) / 255.0
     let g: f64 = (((color >> 8) & 255) as f64) / 255.0
     let b: f64 = ((color & 255) as f64) / 255.0
-    return Paint { kind: PAINT_SOLID, r: r, g: g, b: b, a: alpha, grad: null, ia: 1.0, ib: 0.0, ic: 0.0, id: 1.0, ie: 0.0, ig: 0.0 }
+    return Paint { kind: PAINT_SOLID, r: r, g: g, b: b, a: alpha, grad: null, ia: 1.0, ib: 0.0, ic: 0.0, id: 1.0, ie: 0.0, ig: 0.0, tex: null, tw: 0, th: 0, tx0: 0, ty0: 0, tx1: 0, ty1: 0 }
 }
 
 # Adds a colour stop at t, from 0 to 1. Stops are kept in the order of t.
@@ -140,7 +148,72 @@ function grad_wrap(t: f64, spread: i32) -> f64 {
 
 # Writes n premultiplied colours for the pixels of row y that start at column x into out, four
 # numbers from 0 to 1 for each pixel.
+# Colours of a row read from a picture, with smooth steps between its pixels.
+function image_span(p: ptr<Paint>, y: i32, x: i32, n: i32, out: ptr<f64>) -> void {
+    let px: f64 = (x as f64) + 0.5
+    let py: f64 = (y as f64) + 0.5
+    let mut u: f64 = p.ia * px + p.ic * py + p.ie - 0.5
+    let mut v: f64 = p.ib * px + p.id * py + p.ig - 0.5
+    let k: f64 = p.a / 255.0
+    let tex: ptr<u8> = p.tex
+    for i in 0 to n {
+        let mut x0: i32 = floor(u) as i32
+        let mut y0: i32 = floor(v) as i32
+        let fx: f64 = u - (x0 as f64)
+        let fy: f64 = v - (y0 as f64)
+        let mut x1: i32 = x0 + 1
+        let mut y1: i32 = y0 + 1
+        if x0 < p.tx0 {
+            x0 = p.tx0
+        }
+        if x1 < p.tx0 {
+            x1 = p.tx0
+        }
+        if x0 > p.tx1 - 1 {
+            x0 = p.tx1 - 1
+        }
+        if x1 > p.tx1 - 1 {
+            x1 = p.tx1 - 1
+        }
+        if y0 < p.ty0 {
+            y0 = p.ty0
+        }
+        if y1 < p.ty0 {
+            y1 = p.ty0
+        }
+        if y0 > p.ty1 - 1 {
+            y0 = p.ty1 - 1
+        }
+        if y1 > p.ty1 - 1 {
+            y1 = p.ty1 - 1
+        }
+        let a: i32 = (y0 * p.tw + x0) * 4
+        let b: i32 = (y0 * p.tw + x1) * 4
+        let c: i32 = (y1 * p.tw + x0) * 4
+        let d: i32 = (y1 * p.tw + x1) * 4
+        let wa: f64 = (1.0 - fx) * (1.0 - fy) * k
+        let wb: f64 = fx * (1.0 - fy) * k
+        let wc: f64 = (1.0 - fx) * fy * k
+        let wd: f64 = fx * fy * k
+        for ch in 0 to 4 {
+            out[i * 4 + ch] = (tex[a + ch] as f64) * wa + (tex[b + ch] as f64) * wb + (tex[c + ch] as f64) * wc + (tex[d + ch] as f64) * wd
+        }
+        u = u + p.ia
+        v = v + p.ib
+    }
+}
+
 export function paint_span(p: ptr<Paint>, y: i32, x: i32, n: i32, out: ptr<f64>) -> void {
+    if p.kind == PAINT_IMAGE {
+        if p.tex != null and p.tx1 > p.tx0 and p.ty1 > p.ty0 {
+            image_span(p, y, x, n, out)
+        } else {
+            for i in 0 to (n * 4) {
+                out[i] = 0.0
+            }
+        }
+        return
+    }
     if p.kind == PAINT_SOLID or p.grad == null {
         let r: f64 = p.r * p.a
         let g: f64 = p.g * p.a

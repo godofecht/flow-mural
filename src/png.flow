@@ -1,0 +1,263 @@
+# @module mural.png
+# Reads PNG pictures.
+#
+# `png_load` reads gray, color and palette pictures with 1 to 16 bits a channel, with or without
+# alpha. Interlaced files are refused.
+# A surface of width 0 means the file could not be read.
+
+import .surface { Surface, surface_new }
+import .inflate { inflate }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function fopen(path: string, mode: string) -> ptr<void>
+    function fclose(f: ptr<void>) -> i32
+    function fread(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+    function fseek(f: ptr<void>, off: i64, whence: i32) -> i32
+    function ftell(f: ptr<void>) -> i64
+}
+
+function be32(d: ptr<u8>, o: i32) -> i32 {
+    return ((d[o] as i32) << 24) | ((d[o + 1] as i32) << 16) | ((d[o + 2] as i32) << 8) | (d[o + 3] as i32)
+}
+
+function is_chunk(d: ptr<u8>, o: i32, a: i32, b: i32, c: i32, e: i32) -> bool {
+    return (d[o] as i32) == a and (d[o + 1] as i32) == b and (d[o + 2] as i32) == c and (d[o + 3] as i32) == e
+}
+
+function paeth(a: i32, b: i32, c: i32) -> i32 {
+    let p: i32 = a + b - c
+    let mut pa: i32 = p - a
+    let mut pb: i32 = p - b
+    let mut pc: i32 = p - c
+    if pa < 0 {
+        pa = 0 - pa
+    }
+    if pb < 0 {
+        pb = 0 - pb
+    }
+    if pc < 0 {
+        pc = 0 - pc
+    }
+    if pa <= pb and pa <= pc {
+        return a
+    }
+    if pb <= pc {
+        return b
+    }
+    return c
+}
+
+# Undoes the row filters in place. raw holds h rows of 1 + stride bytes.
+function unfilter(raw: ptr<u8>, h: i32, stride: i32, bpp: i32) -> bool {
+    for y in 0 to h {
+        let row: i32 = y * (stride + 1) + 1
+        let kind: i32 = raw[row - 1] as i32
+        let up: i32 = row - (stride + 1)
+        for i in 0 to stride {
+            let mut a: i32 = 0
+            let mut b: i32 = 0
+            let mut c: i32 = 0
+            if i >= bpp {
+                a = raw[row + i - bpp] as i32
+            }
+            if y > 0 {
+                b = raw[up + i] as i32
+                if i >= bpp {
+                    c = raw[up + i - bpp] as i32
+                }
+            }
+            let mut add: i32 = 0
+            if kind == 1 {
+                add = a
+            } elif kind == 2 {
+                add = b
+            } elif kind == 3 {
+                add = (a + b) / 2
+            } elif kind == 4 {
+                add = paeth(a, b, c)
+            } elif kind != 0 {
+                return false
+            }
+            raw[row + i] = (((raw[row + i] as i32) + add) & 255) as u8
+        }
+    }
+    return true
+}
+
+# One sample of a row: the value at index i when samples are `depth` bits wide, as 0 to 255.
+# Palette indexes come back as they are.
+function sample(row: ptr<u8>, i: i32, depth: i32, scale_up: bool) -> i32 {
+    if depth == 8 {
+        return row[i] as i32
+    }
+    if depth == 16 {
+        return row[i * 2] as i32
+    }
+    let bit: i32 = i * depth
+    let v: i32 = ((row[bit / 8] as i32) >> (8 - depth - (bit % 8))) & ((1 << depth) - 1)
+    if scale_up {
+        return v * 255 / ((1 << depth) - 1)
+    }
+    return v
+}
+
+function empty() -> Surface {
+    return Surface { px: null, w: 0, h: 0 }
+}
+
+# Reads a PNG from memory.
+export function png_decode(d: ptr<u8>, size: i32) -> Surface {
+    if size < 33 or (d[0] as i32) != 137 or (d[1] as i32) != 80 or (d[2] as i32) != 78 or (d[3] as i32) != 71 {
+        return empty()
+    }
+    let w: i32 = be32(d, 16)
+    let h: i32 = be32(d, 20)
+    let depth: i32 = d[24] as i32
+    let kind: i32 = d[25] as i32
+    if w <= 0 or h <= 0 or w > 32768 or h > 32768 or (d[28] as i32) != 0 {
+        return empty()
+    }
+    let mut channels: i32 = 1
+    if kind == 2 {
+        channels = 3
+    } elif kind == 4 {
+        channels = 2
+    } elif kind == 6 {
+        channels = 4
+    } elif kind != 0 and kind != 3 {
+        return empty()
+    }
+    let stride: i32 = (w * channels * depth + 7) / 8
+    let mut bpp: i32 = channels * depth / 8
+    if bpp < 1 {
+        bpp = 1
+    }
+    let packed: ptr<u8> = calloc(size as i64, 1) as ptr<u8>
+    let pal: ptr<u8> = calloc(1024, 1) as ptr<u8>
+    for i in 0 to 256 {
+        pal[i * 4 + 3] = 255
+    }
+    let mut np: i32 = 0
+    let mut key: i32 = -1
+    let mut key_g: i32 = -1
+    let mut key_b: i32 = -1
+    let mut at: i32 = 8
+    while at + 12 <= size {
+        let n: i32 = be32(d, at)
+        if n < 0 or at + 12 + n > size {
+            break
+        }
+        let body: i32 = at + 8
+        if is_chunk(d, at + 4, 73, 68, 65, 84) {
+            for i in 0 to n {
+                packed[np + i] = d[body + i]
+            }
+            np = np + n
+        } elif is_chunk(d, at + 4, 80, 76, 84, 69) {
+            for i in 0 to (n / 3) {
+                if i < 256 {
+                    pal[i * 4] = d[body + i * 3]
+                    pal[i * 4 + 1] = d[body + i * 3 + 1]
+                    pal[i * 4 + 2] = d[body + i * 3 + 2]
+                }
+            }
+        } elif is_chunk(d, at + 4, 116, 82, 78, 83) {
+            if kind == 3 {
+                for i in 0 to n {
+                    if i < 256 {
+                        pal[i * 4 + 3] = d[body + i]
+                    }
+                }
+            } elif kind == 0 and n >= 2 {
+                key = ((d[body] as i32) << 8) | (d[body + 1] as i32)
+            } elif kind == 2 and n >= 6 {
+                key = ((d[body] as i32) << 8) | (d[body + 1] as i32)
+                key_g = ((d[body + 2] as i32) << 8) | (d[body + 3] as i32)
+                key_b = ((d[body + 4] as i32) << 8) | (d[body + 5] as i32)
+            }
+        } elif is_chunk(d, at + 4, 73, 69, 78, 68) {
+            break
+        }
+        at = at + 12 + n
+    }
+    let want: i32 = h * (stride + 1)
+    let raw: ptr<u8> = calloc(want as i64, 1) as ptr<u8>
+    let mut ok: bool = np > 6 and inflate(&packed[2], np - 2, raw, want) == want
+    if ok {
+        ok = unfilter(raw, h, stride, bpp)
+    }
+    free(packed as ptr<void>)
+    if not ok {
+        free(raw as ptr<void>)
+        free(pal as ptr<void>)
+        return empty()
+    }
+    let mut s: Surface = surface_new(w, h)
+    for y in 0 to h {
+        let row: ptr<u8> = &raw[y * (stride + 1) + 1]
+        for x in 0 to w {
+            let mut r: i32 = 0
+            let mut g: i32 = 0
+            let mut b: i32 = 0
+            let mut a: i32 = 255
+            if kind == 3 {
+                let i: i32 = sample(row, x, depth, false)
+                r = pal[i * 4] as i32
+                g = pal[i * 4 + 1] as i32
+                b = pal[i * 4 + 2] as i32
+                a = pal[i * 4 + 3] as i32
+            } elif kind == 0 or kind == 4 {
+                r = sample(row, x * channels, depth, true)
+                g = r
+                b = r
+                if kind == 4 {
+                    a = sample(row, x * 2 + 1, depth, true)
+                } elif key >= 0 and depth <= 8 and sample(row, x, depth, false) == key {
+                    a = 0
+                } elif key >= 0 and depth == 16 and (((row[x * 2] as i32) << 8) | (row[x * 2 + 1] as i32)) == key {
+                    a = 0
+                }
+            } else {
+                r = sample(row, x * channels, depth, true)
+                g = sample(row, x * channels + 1, depth, true)
+                b = sample(row, x * channels + 2, depth, true)
+                if kind == 6 {
+                    a = sample(row, x * 4 + 3, depth, true)
+                } elif key >= 0 and depth == 8 and r == key and g == key_g and b == key_b {
+                    a = 0
+                }
+            }
+            let o: i32 = (y * w + x) * 4
+            s.px[o] = ((r * a + 127) / 255) as u8
+            s.px[o + 1] = ((g * a + 127) / 255) as u8
+            s.px[o + 2] = ((b * a + 127) / 255) as u8
+            s.px[o + 3] = a as u8
+        }
+    }
+    free(raw as ptr<void>)
+    free(pal as ptr<void>)
+    return s
+}
+
+# Reads a PNG file.
+export function png_load(path: string) -> Surface {
+    let f: ptr<void> = fopen(path, "rb")
+    if f == null {
+        return empty()
+    }
+    fseek(f, 0, 2)
+    let size: i64 = ftell(f)
+    fseek(f, 0, 0)
+    if size <= 0 or size > 1073741824 {
+        fclose(f)
+        return empty()
+    }
+    let d: ptr<u8> = calloc(size + 1, 1) as ptr<u8>
+    let got: i64 = fread(d as ptr<void>, 1, size, f)
+    fclose(f)
+    let s: Surface = png_decode(d, got as i32)
+    free(d as ptr<void>)
+    return s
+}

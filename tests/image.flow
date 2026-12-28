@@ -1,0 +1,200 @@
+# Checks for PNG files and for pictures drawn on a canvas. The files in tests/fixtures come from
+# tools/gen_fixtures.py: red = x * 16, green = y * 20, blue = (x + y) * 8.
+import mural.surface { Surface, surface_get, surface_free, surface_diff }
+import mural.png { png_load, png_decode }
+import mural.png_save { png_save }
+import mural.image { image_load, image, image_at, image_part }
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, background, opacity, save, restore, translate, scale, fill, no_stroke }
+import mural.shapes { rect, circle }
+import mural.clip { clip_rect }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function remove(path: string) -> i32
+    function access(path: string, mode: i32) -> i32
+    function snprintf(buf: ptr<u8>, n: i64, fmt: string, ...) -> i32
+}
+
+# The path of a file in tests/fixtures, from the project folder or from tests/.
+function fx(name: string) -> string {
+    let buf: ptr<u8> = calloc(256, 1) as ptr<u8>
+    if access("tests/fixtures", 0) == 0 {
+        snprintf(buf, 256, fx("%s"), name)
+    } elif access("fixtures", 0) == 0 {
+        snprintf(buf, 256, "fixtures/%s", name)
+    } else {
+        snprintf(buf, 256, "../tests/fixtures/%s", name)
+    }
+    return buf as string
+}
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+function green(v: u32) -> i32 {
+    return ((v >> 8) & 255) as i32
+}
+
+function blue(v: u32) -> i32 {
+    return (v & 255) as i32
+}
+
+function alpha(v: u32) -> i32 {
+    return ((v >> 24) & 255) as i32
+}
+
+function near(a: i32, b: i32, tol: i32) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+# How many pixels of a 16 by 12 picture are off the pattern by more than tol.
+function off_pattern(s: ptr<Surface>, tol: i32) -> i32 {
+    if s.w != 16 or s.h != 12 {
+        return 999
+    }
+    let mut bad: i32 = 0
+    for y in 0 to 12 {
+        for x in 0 to 16 {
+            let v: u32 = surface_get(s, x, y)
+            if not (near(red(v), x * 16, tol) and near(green(v), y * 20, tol) and near(blue(v), (x + y) * 8, tol)) {
+                bad = bad + 1
+            }
+        }
+    }
+    return bad
+}
+
+test "color PNG files read the same however they are packed" {
+    let mut a: Surface = png_load(fx("rgb.png"))
+    let mut b: Surface = png_load(fx("rgb_fixed.png"))
+    let mut c: Surface = png_load(fx("rgb_stored.png"))
+    let mut d: Surface = png_load(fx("rgb16.png"))
+    expect off_pattern(&a, 0) == 0
+    expect off_pattern(&b, 0) == 0
+    expect off_pattern(&c, 0) == 0
+    expect off_pattern(&d, 0) == 0
+    expect alpha(surface_get(&a, 3, 3)) == 255
+}
+
+test "alpha is read" {
+    let mut a: Surface = png_load(fx("rgba.png"))
+    expect off_pattern(&a, 2) == 0
+    expect alpha(surface_get(&a, 2, 5)) == 255
+    expect alpha(surface_get(&a, 12, 5)) == 128
+    let mut g: Surface = png_load(fx("gray_alpha.png"))
+    expect g.w == 16
+    expect near(red(surface_get(&g, 5, 2)), 80, 0) and near(blue(surface_get(&g, 5, 2)), 80, 0)
+    expect alpha(surface_get(&g, 12, 2)) == 128
+}
+
+test "gray, palette and one bit files" {
+    let mut g: Surface = png_load(fx("gray.png"))
+    expect g.w == 16 and g.h == 12
+    expect red(surface_get(&g, 9, 7)) == 144 and green(surface_get(&g, 9, 7)) == 144
+    let mut p: Surface = png_load(fx("palette4.png"))
+    expect p.w == 16
+    for x in 0 to 16 {
+        let v: u32 = surface_get(&p, x, 6)
+        expect near(red(v), x * 16, 2) and near(blue(v), x * 8, 2)
+    }
+    expect alpha(surface_get(&p, 3, 3)) == 255
+    expect alpha(surface_get(&p, 11, 3)) == 128
+    let mut o: Surface = png_load(fx("gray1.png"))
+    expect o.w == 16
+    expect red(surface_get(&o, 0, 0)) == 0
+    expect red(surface_get(&o, 1, 0)) == 255
+    expect red(surface_get(&o, 15, 11)) == 255
+}
+
+test "a missing or damaged file gives an empty picture" {
+    let mut a: Surface = png_load(fx("nothing.png"))
+    expect a.w == 0
+    let junk: ptr<u8> = calloc(200, 1) as ptr<u8>
+    let mut b: Surface = png_decode(junk, 200)
+    expect b.w == 0
+}
+
+test "a saved PNG reads back the same" {
+    let mut cv: Canvas = canvas_new(40, 30, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x102030)
+    c.no_stroke()
+    c.fill(0xff8800)
+    c.circle(20.0, 15.0, 10.0)
+    expect png_save(&c.s, fx(".round_trip.png"))
+    let mut back: Surface = png_load(fx(".round_trip.png"))
+    remove(fx(".round_trip.png"))
+    expect back.w == 40 and back.h == 30
+    expect surface_diff(&c.s, &back, 0) == 0
+    canvas_free(c)
+}
+
+test "a picture draws pixel for pixel" {
+    let mut img: Surface = image_load(fx("rgb.png"))
+    let mut cv: Canvas = canvas_new(60, 40, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.image_at(&img, 10.0, 10.0)
+    let mut bad: i32 = 0
+    for y in 0 to 12 {
+        for x in 0 to 16 {
+            let v: u32 = pixel(c, 10 + x, 10 + y)
+            if red(v) != x * 16 or green(v) != y * 20 or blue(v) != (x + y) * 8 {
+                bad = bad + 1
+            }
+        }
+    }
+    expect bad == 0
+    expect pixel(c, 9, 10) == pixel(c, 0, 0)
+    expect pixel(c, 26, 10) == pixel(c, 0, 0)
+    canvas_free(c)
+}
+
+test "a picture scales with smooth steps" {
+    let mut img: Surface = image_load(fx("rgb.png"))
+    let mut cv: Canvas = canvas_new(100, 60, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.image(&img, 0.0, 0.0, 64.0, 48.0)
+    # Four times larger: red rises by 4 a pixel in the middle.
+    expect near(red(pixel(c, 30, 20)), 30 * 4 - 6, 3)
+    expect near(red(pixel(c, 31, 20)) - red(pixel(c, 30, 20)), 4, 1)
+    expect near(green(pixel(c, 30, 22)), 22 * 5 - 8, 4)
+    canvas_free(c)
+}
+
+test "a picture follows opacity, the clip and the transform" {
+    let mut img: Surface = image_load(fx("gray1.png"))
+    let mut cv: Canvas = canvas_new(100, 60, 2.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.save()
+    c.translate(10.0, 5.0)
+    c.clip_rect(0.0, 0.0, 8.0, 6.0)
+    c.opacity(0.5)
+    # Each pixel of the picture covers 4 by 4 pixels of the canvas, and the clip keeps 16 by 12.
+    # Half opacity gives 128 at the middle of a light pixel, and the smooth step beside it 112.
+    c.image(&img, 0.0, 0.0, 32.0, 24.0)
+    c.restore()
+    expect near(red(pixel(c, 20 + 6, 10 + 4)), 112, 3)
+    expect red(pixel(c, 20 + 2, 10 + 4)) < 20
+    expect red(pixel(c, 20 + 22, 10 + 4)) == 0
+    expect red(pixel(c, 20 + 6, 10 + 14)) == 0
+    canvas_free(c)
+}
+
+test "a part of a picture" {
+    let mut img: Surface = image_load(fx("rgb.png"))
+    let mut cv: Canvas = canvas_new(40, 40, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.image_part(&img, 8.0, 4.0, 4.0, 4.0, 0.0, 0.0, 4.0, 4.0)
+    expect red(pixel(c, 0, 0)) == 128 and green(pixel(c, 0, 0)) == 80
+    expect red(pixel(c, 3, 3)) == 176 and green(pixel(c, 3, 3)) == 140
+    expect red(pixel(c, 4, 0)) == 0
+    # Stretched, the edge keeps the colors of the part.
+    c.image_part(&img, 8.0, 4.0, 1.0, 1.0, 10.0, 10.0, 20.0, 20.0)
+    expect red(pixel(c, 11, 11)) == 128 and red(pixel(c, 28, 28)) == 128
+    canvas_free(c)
+}

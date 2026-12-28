@@ -1,0 +1,83 @@
+# @module mural.image
+# Pictures on a Canvas. A picture is a Surface, from a PNG or PPM file or from a canvas.
+#
+#     let mut logo: Surface = image_load("logo.png")
+#     c.image(&logo, 20.0, 20.0, 128.0, 128.0)
+#
+# A picture follows the transform, the clip, the opacity and the blend mode like a shape does.
+# Sizes are in points.
+
+import .canvas { Canvas }
+import .compose { canvas_add_fill, canvas_flush }
+import .surface { Surface, surface_load_ppm }
+import .png { png_load }
+import .paint { Paint, paint_solid, PAINT_IMAGE }
+import .mat { Mat, mat_invert }
+import .path { path_clear, path_rect }
+import .raster { FILL_NONZERO }
+
+extern {
+    function strlen(s: string) -> i64
+}
+
+# Loads a .png or .ppm file. A surface of width 0 means the file could not be read.
+export function image_load(path: string) -> Surface {
+    let n: i32 = strlen(path) as i32
+    let p: ptr<u8> = path as ptr<u8>
+    if n > 4 and (p[n - 3] as i32) == 112 and (p[n - 2] as i32) == 112 and (p[n - 1] as i32) == 109 {
+        return surface_load_ppm(path)
+    }
+    return png_load(path)
+}
+
+# Draws the part of a picture that starts at sx, sy and is sw by sh pixels, into the rectangle
+# x, y, w, h. A sheet of sprites and a panel in nine parts use this.
+export function image_part(c: ptr<Canvas>, img: ptr<Surface>, sx: f64, sy: f64, sw: f64, sh: f64, x: f64, y: f64, w: f64, h: f64) -> void {
+    if img.px == null or img.w <= 0 or img.h <= 0 or w == 0.0 or h == 0.0 {
+        return
+    }
+    let inv: Mat = mat_invert(c.st.m)
+    let kx: f64 = sw / w
+    let ky: f64 = sh / h
+    let mut p: Paint = paint_solid(0xffffff, 1.0)
+    p.kind = PAINT_IMAGE
+    p.tex = img.px
+    p.tw = img.w
+    p.th = img.h
+    p.tx0 = sx as i32
+    p.ty0 = sy as i32
+    p.tx1 = (sx + sw + 0.5) as i32
+    p.ty1 = (sy + sh + 0.5) as i32
+    if p.tx0 < 0 {
+        p.tx0 = 0
+    }
+    if p.ty0 < 0 {
+        p.ty0 = 0
+    }
+    if p.tx1 > img.w {
+        p.tx1 = img.w
+    }
+    if p.ty1 > img.h {
+        p.ty1 = img.h
+    }
+    p.ia = inv.a * kx
+    p.ic = inv.c * kx
+    p.ie = (inv.e - x) * kx + sx
+    p.ib = inv.b * ky
+    p.id = inv.d * ky
+    p.ig = (inv.f - y) * ky + sy
+    path_clear(&c.path)
+    path_rect(&c.path, x, y, w, h)
+    canvas_add_fill(c, &c.path)
+    canvas_flush(c, &p, FILL_NONZERO)
+}
+
+# Draws a whole picture into the rectangle x, y, w, h.
+export function image(c: ptr<Canvas>, img: ptr<Surface>, x: f64, y: f64, w: f64, h: f64) -> void {
+    image_part(c, img, 0.0, 0.0, img.w as f64, img.h as f64, x, y, w, h)
+}
+
+# Draws a whole picture with its top left corner at x, y, one pixel of it to one point.
+export function image_at(c: ptr<Canvas>, img: ptr<Surface>, x: f64, y: f64) -> void {
+    image_part(c, img, 0.0, 0.0, img.w as f64, img.h as f64, x, y, img.w as f64, img.h as f64)
+}

@@ -1,0 +1,240 @@
+# @module mural.inflate
+# Unpacks deflate data, the packing inside PNG files. `inflate` reads a stream with stored, fixed
+# and dynamic blocks and writes the bytes into a buffer of a known size.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+}
+
+struct Bits {
+    src: ptr<u8>,
+    len: i32,
+    at: i32,
+    buf: i32,
+    cnt: i32,
+    out: ptr<u8>,
+    cap: i32,
+    n: i32,
+    bad: bool
+}
+
+function take(s: ptr<Bits>, need: i32) -> i32 {
+    let mut v: i32 = s.buf
+    while s.cnt < need {
+        if s.at >= s.len {
+            s.bad = true
+            return 0
+        }
+        v = v | ((s.src[s.at] as i32) << s.cnt)
+        s.at = s.at + 1
+        s.cnt = s.cnt + 8
+    }
+    s.buf = v >> need
+    s.cnt = s.cnt - need
+    return v & ((1 << need) - 1)
+}
+
+# A Huffman code: count[n] codes of n bits, and the symbols in code order.
+function decode(s: ptr<Bits>, count: ptr<i32>, symbol: ptr<i32>) -> i32 {
+    let mut code: i32 = 0
+    let mut first: i32 = 0
+    let mut index: i32 = 0
+    for len in 1 to 16 {
+        code = code | take(s, 1)
+        let c: i32 = count[len]
+        if code - c < first {
+            return symbol[index + (code - first)]
+        }
+        index = index + c
+        first = (first + c) << 1
+        code = code << 1
+        if s.bad {
+            return -1
+        }
+    }
+    s.bad = true
+    return -1
+}
+
+function construct(count: ptr<i32>, symbol: ptr<i32>, lengths: ptr<i32>, n: i32) -> void {
+    let mut offs: array<i32, 16> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0 to 16 {
+        count[i] = 0
+    }
+    for i in 0 to n {
+        count[lengths[i]] = count[lengths[i]] + 1
+    }
+    for i in 1 to 15 {
+        offs[i + 1] = offs[i] + count[i]
+    }
+    for i in 0 to n {
+        if lengths[i] != 0 {
+            symbol[offs[lengths[i]]] = i
+            offs[lengths[i]] = offs[lengths[i]] + 1
+        }
+    }
+}
+
+function put(s: ptr<Bits>, v: i32) -> void {
+    if s.n >= s.cap {
+        s.bad = true
+        return
+    }
+    s.out[s.n] = v as u8
+    s.n = s.n + 1
+}
+
+function codes(s: ptr<Bits>, lc: ptr<i32>, ls: ptr<i32>, dc: ptr<i32>, ds: ptr<i32>) -> void {
+    let lens: array<i32, 29> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    let lext: array<i32, 29> = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    let dists: array<i32, 30> = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    let dext: array<i32, 30> = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    while not s.bad {
+        let sym: i32 = decode(s, lc, ls)
+        if sym < 0 {
+            return
+        }
+        if sym < 256 {
+            put(s, sym)
+        } elif sym == 256 {
+            return
+        } else {
+            let k: i32 = sym - 257
+            if k >= 29 {
+                s.bad = true
+                return
+            }
+            let len: i32 = lens[k] + take(s, lext[k])
+            let d: i32 = decode(s, dc, ds)
+            if d < 0 or d >= 30 {
+                s.bad = true
+                return
+            }
+            let dist: i32 = dists[d] + take(s, dext[d])
+            if dist > s.n {
+                s.bad = true
+                return
+            }
+            for i in 0 to len {
+                put(s, s.out[s.n - dist] as i32)
+            }
+        }
+    }
+}
+
+# Unpacks `len` bytes of deflate data into `out`, which holds `cap` bytes. Returns the number of
+# bytes written, or -1 when the data is damaged or does not fit.
+export function inflate(src: ptr<u8>, len: i32, out: ptr<u8>, cap: i32) -> i32 {
+    let mut s: Bits = Bits { src: src, len: len, at: 0, buf: 0, cnt: 0, out: out, cap: cap, n: 0, bad: false }
+    let t: ptr<i32> = calloc(1200, 4) as ptr<i32>
+    let lc: ptr<i32> = &t[0]
+    let ls: ptr<i32> = &t[16]
+    let dc: ptr<i32> = &t[320]
+    let ds: ptr<i32> = &t[336]
+    let lengths: ptr<i32> = &t[400]
+    let cc: ptr<i32> = &t[750]
+    let cs: ptr<i32> = &t[770]
+    let order: array<i32, 19> = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    let mut last: i32 = 0
+    while last == 0 and not s.bad {
+        last = take(&s, 1)
+        let kind: i32 = take(&s, 2)
+        if kind == 0 {
+            s.buf = 0
+            s.cnt = 0
+            if s.at + 4 > s.len {
+                s.bad = true
+            } else {
+                let n: i32 = (s.src[s.at] as i32) | ((s.src[s.at + 1] as i32) << 8)
+                s.at = s.at + 4
+                if s.at + n > s.len {
+                    s.bad = true
+                } else {
+                    for i in 0 to n {
+                        put(&s, s.src[s.at + i] as i32)
+                    }
+                    s.at = s.at + n
+                }
+            }
+        } elif kind == 1 {
+            for i in 0 to 288 {
+                if i < 144 {
+                    lengths[i] = 8
+                } elif i < 256 {
+                    lengths[i] = 9
+                } elif i < 280 {
+                    lengths[i] = 7
+                } else {
+                    lengths[i] = 8
+                }
+            }
+            construct(lc, ls, lengths, 288)
+            for i in 0 to 30 {
+                lengths[i] = 5
+            }
+            construct(dc, ds, lengths, 30)
+            codes(&s, lc, ls, dc, ds)
+        } elif kind == 2 {
+            let nlen: i32 = take(&s, 5) + 257
+            let ndist: i32 = take(&s, 5) + 1
+            let ncode: i32 = take(&s, 4) + 4
+            if nlen > 286 or ndist > 30 {
+                s.bad = true
+            } else {
+                for i in 0 to 19 {
+                    lengths[i] = 0
+                }
+                for i in 0 to ncode {
+                    lengths[order[i]] = take(&s, 3)
+                }
+                construct(cc, cs, lengths, 19)
+                let mut i: i32 = 0
+                while i < nlen + ndist and not s.bad {
+                    let sym: i32 = decode(&s, cc, cs)
+                    if sym < 0 {
+                        s.bad = true
+                    } elif sym < 16 {
+                        lengths[i] = sym
+                        i = i + 1
+                    } else {
+                        let mut prev: i32 = 0
+                        let mut rep: i32 = 0
+                        if sym == 16 {
+                            if i == 0 {
+                                s.bad = true
+                            } else {
+                                prev = lengths[i - 1]
+                            }
+                            rep = 3 + take(&s, 2)
+                        } elif sym == 17 {
+                            rep = 3 + take(&s, 3)
+                        } else {
+                            rep = 11 + take(&s, 7)
+                        }
+                        if i + rep > nlen + ndist {
+                            s.bad = true
+                        } else {
+                            for k in 0 to rep {
+                                lengths[i] = prev
+                                i = i + 1
+                            }
+                        }
+                    }
+                }
+                if not s.bad {
+                    construct(lc, ls, lengths, nlen)
+                    construct(dc, ds, &lengths[nlen], ndist)
+                    codes(&s, lc, ls, dc, ds)
+                }
+            }
+        } else {
+            s.bad = true
+        }
+    }
+    free(t as ptr<void>)
+    if s.bad {
+        return -1
+    }
+    return s.n
+}

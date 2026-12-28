@@ -1,0 +1,138 @@
+# @module mural.png_save
+# Writes a picture as a PNG file: 8 bit color with alpha, stored with no packing.
+
+import .surface { Surface }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function fopen(path: string, mode: string) -> ptr<void>
+    function fclose(f: ptr<void>) -> i32
+    function fwrite(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+}
+
+let mut crc_table: ptr<u32> = null
+
+function crc(d: ptr<u8>, n: i32) -> u32 {
+    if crc_table == null {
+        crc_table = calloc(256, 4) as ptr<u32>
+        for i in 0 to 256 {
+            let mut c: u32 = i as u32
+            for k in 0 to 8 {
+                if (c & 1) != 0 {
+                    c = (c >> 1) ^ 0xEDB88320
+                } else {
+                    c = c >> 1
+                }
+            }
+            crc_table[i] = c
+        }
+    }
+    let mut c: u32 = 0xFFFFFFFF
+    for i in 0 to n {
+        c = crc_table[((c ^ (d[i] as u32)) & 255) as i32] ^ (c >> 8)
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+function put32(d: ptr<u8>, o: i32, v: u32) -> void {
+    d[o] = ((v >> 24) & 255) as u8
+    d[o + 1] = ((v >> 16) & 255) as u8
+    d[o + 2] = ((v >> 8) & 255) as u8
+    d[o + 3] = (v & 255) as u8
+}
+
+# Writes one chunk: body holds 4 spare bytes, the 4 letters of the kind, then n bytes of data.
+function chunk(f: ptr<void>, body: ptr<u8>, n: i32) -> void {
+    put32(body, 0, n as u32)
+    put32(body, 8 + n, crc(&body[4], n + 4))
+    fwrite(body as ptr<void>, 1, (n + 12) as i64, f)
+}
+
+# Writes the surface as a PNG with alpha. The pixels are stored as they are, with no packing.
+export function png_save(s: ptr<Surface>, path: string) -> bool {
+    let f: ptr<void> = fopen(path, "wb")
+    if f == null or s.w <= 0 or s.h <= 0 or s.w > 16383 {
+        return false
+    }
+    let sig: ptr<u8> = calloc(64, 1) as ptr<u8>
+    sig[0] = 137
+    sig[1] = 80
+    sig[2] = 78
+    sig[3] = 71
+    sig[4] = 13
+    sig[5] = 10
+    sig[6] = 26
+    sig[7] = 10
+    fwrite(sig as ptr<void>, 1, 8, f)
+    sig[4] = 73
+    sig[5] = 72
+    sig[6] = 68
+    sig[7] = 82
+    put32(sig, 8, s.w as u32)
+    put32(sig, 12, s.h as u32)
+    sig[16] = 8
+    sig[17] = 6
+    sig[18] = 0
+    sig[19] = 0
+    sig[20] = 0
+    chunk(f, sig, 13)
+    # One stored block for each row: 5 bytes of block header, the filter byte, the pixels.
+    let line: i32 = s.w * 4 + 1
+    let total: i32 = 2 + s.h * (5 + line) + 4
+    let z: ptr<u8> = calloc((total + 16) as i64, 1) as ptr<u8>
+    z[4] = 73
+    z[5] = 68
+    z[6] = 65
+    z[7] = 84
+    z[8] = 120
+    z[9] = 1
+    let mut o: i32 = 10
+    let mut a1: u32 = 1
+    let mut a2: u32 = 0
+    for y in 0 to s.h {
+        if y == s.h - 1 {
+            z[o] = 1
+        }
+        z[o + 1] = (line & 255) as u8
+        z[o + 2] = ((line >> 8) & 255) as u8
+        z[o + 3] = ((line ^ 65535) & 255) as u8
+        z[o + 4] = (((line ^ 65535) >> 8) & 255) as u8
+        o = o + 5
+        z[o] = 0
+        a2 = (a2 + a1) % 65521
+        o = o + 1
+        for x in 0 to s.w {
+            let p: i32 = (y * s.w + x) * 4
+            let a: i32 = s.px[p + 3] as i32
+            for ch in 0 to 3 {
+                # Stored colors are not premultiplied.
+                let mut v: i32 = s.px[p + ch] as i32
+                if a > 0 and a < 255 {
+                    v = (v * 255 + a / 2) / a
+                    if v > 255 {
+                        v = 255
+                    }
+                }
+                z[o + ch] = v as u8
+            }
+            z[o + 3] = a as u8
+            for ch in 0 to 4 {
+                a1 = (a1 + (z[o + ch] as u32)) % 65521
+                a2 = (a2 + a1) % 65521
+            }
+            o = o + 4
+        }
+    }
+    put32(z, o, (a2 << 16) | a1)
+    chunk(f, z, total)
+    sig[4] = 73
+    sig[5] = 69
+    sig[6] = 78
+    sig[7] = 68
+    chunk(f, sig, 0)
+    fclose(f)
+    free(sig as ptr<void>)
+    free(z as ptr<void>)
+    return true
+}
