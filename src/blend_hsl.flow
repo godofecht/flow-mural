@@ -1,0 +1,112 @@
+# @module mural.blend_hsl
+# The four blend modes that work on hue, saturation and light, after the W3C compositing formulas.
+
+# The numbers of BLEND_HUE, BLEND_SATURATION and BLEND_COLOR in mural.blend.
+const HSL_HUE: i32 = 22
+const HSL_SATURATION: i32 = 23
+const HSL_COLOR: i32 = 24
+
+function lum(r: f64, g: f64, b: f64) -> f64 {
+    return 0.3 * r + 0.59 * g + 0.11 * b
+}
+
+function sat(r: f64, g: f64, b: f64) -> f64 {
+    let mut hi: f64 = r
+    let mut lo: f64 = r
+    if g > hi {
+        hi = g
+    }
+    if b > hi {
+        hi = b
+    }
+    if g < lo {
+        lo = g
+    }
+    if b < lo {
+        lo = b
+    }
+    return hi - lo
+}
+
+# Gives the colour in c the light l, and brings it back into range.
+function set_lum(c: ptr<f64>, l: f64) -> void {
+    let d: f64 = l - lum(c[0], c[1], c[2])
+    c[0] = c[0] + d
+    c[1] = c[1] + d
+    c[2] = c[2] + d
+    let ll: f64 = lum(c[0], c[1], c[2])
+    let mut lo: f64 = c[0]
+    let mut hi: f64 = c[0]
+    for i in 1 to 3 {
+        if c[i] < lo {
+            lo = c[i]
+        }
+        if c[i] > hi {
+            hi = c[i]
+        }
+    }
+    if lo < 0.0 {
+        for i in 0 to 3 {
+            c[i] = ll + (c[i] - ll) * ll / (ll - lo)
+        }
+    }
+    if hi > 1.0 {
+        for i in 0 to 3 {
+            c[i] = ll + (c[i] - ll) * (1.0 - ll) / (hi - ll)
+        }
+    }
+}
+
+# Gives the colour in c the saturation s and keeps its hue.
+function set_sat(c: ptr<f64>, s: f64) -> void {
+    let mut hi: i32 = 0
+    let mut lo: i32 = 0
+    for i in 1 to 3 {
+        if c[i] > c[hi] {
+            hi = i
+        }
+        if c[i] <= c[lo] {
+            lo = i
+        }
+    }
+    if c[hi] - c[lo] <= 0.0 {
+        c[0] = 0.0
+        c[1] = 0.0
+        c[2] = 0.0
+        return
+    }
+    let mid: i32 = 3 - hi - lo
+    let top: f64 = c[hi]
+    let low: f64 = c[lo]
+    c[mid] = (c[mid] - low) * s / (top - low)
+    c[hi] = s
+    c[lo] = 0.0
+}
+
+# The four modes that work on hue, saturation and light. b is what is there, u the paint, and
+# the answer goes into out.
+export function blend_hsl(mode: i32, br: f64, bg: f64, bb: f64, ur: f64, ug: f64, ub: f64, out: ptr<f64>) -> void {
+    if mode == HSL_HUE {
+        out[0] = ur
+        out[1] = ug
+        out[2] = ub
+        set_sat(out, sat(br, bg, bb))
+        set_lum(out, lum(br, bg, bb))
+    } elif mode == HSL_SATURATION {
+        out[0] = br
+        out[1] = bg
+        out[2] = bb
+        set_sat(out, sat(ur, ug, ub))
+        set_lum(out, lum(br, bg, bb))
+    } elif mode == HSL_COLOR {
+        out[0] = ur
+        out[1] = ug
+        out[2] = ub
+        set_lum(out, lum(br, bg, bb))
+    } else {
+        out[0] = br
+        out[1] = bg
+        out[2] = bb
+        set_lum(out, lum(ur, ug, ub))
+    }
+}

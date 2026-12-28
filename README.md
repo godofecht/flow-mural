@@ -105,7 +105,7 @@ hosts the library from `mural embed`.
 
 | Module | Contents |
 | --- | --- |
-| `canvas`, `shapes`, `gradients` | Fills, strokes, dashes, caps, joins, transforms, save and restore, 17 blend modes, linear, radial and conic gradients, rectangles, round rectangles, circles, arcs, pies, rings, polygons, stars and free paths |
+| `canvas`, `shapes`, `gradients` | Fills, strokes, dashes, caps, joins, transforms, save and restore, 26 blend modes, linear, radial and conic gradients, rectangles, round rectangles, circles, arcs, pies, rings, polygons, stars and free paths |
 | `clip` | Clips from rectangles, any shapes and text, nested |
 | `image`, `png`, `png_save` | PNG and PPM pictures, drawn whole or in parts, and saved as PNG |
 | `text`, `font` | Two built-in faces of Barlow, any TrueType file, alignment, tracking, word wrap |
@@ -126,7 +126,7 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | mgfx | mural |
 | --- | --- |
 | Canvas2D: paths, fills, strokes, gradients, transforms | Done |
-| 26 composite modes | 17 |
+| 26 composite modes | All 26 |
 | Clipping | Done, and text can be a clip |
 | Path booleans, hit testing | Missing |
 | Images | PNG and PPM, whole or in parts. JPEG is missing |
@@ -172,7 +172,7 @@ silicon laptop, across runs:
 ## Tests
 
 ```
-flow test              67 checks of pixels, motion, effects, text, controls, clips, pictures and sound
+flow test              76 checks of pixels, motion, effects, text, controls, clips, blends, pictures and sound
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo

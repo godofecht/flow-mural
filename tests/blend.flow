@@ -1,0 +1,157 @@
+# Checks for the blend modes that act on cover and on hue, saturation and light.
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, background, erase_all, fill, fill_a, no_stroke, blend_mode }
+import mural.shapes { rect }
+import mural.blend { BLEND_NORMAL, BLEND_INSIDE, BLEND_OUTSIDE, BLEND_MASK, BLEND_UNDER_ATOP, BLEND_COPY, BLEND_HUE, BLEND_SATURATION, BLEND_COLOR, BLEND_LUMINOSITY }
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+function green(v: u32) -> i32 {
+    return ((v >> 8) & 255) as i32
+}
+
+function blue(v: u32) -> i32 {
+    return (v & 255) as i32
+}
+
+function alpha(v: u32) -> i32 {
+    return ((v >> 24) & 255) as i32
+}
+
+function near(a: i32, b: i32, tol: i32) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+# An empty picture with a red square from 10 to 30, then a blue square from 20 to 40 in `mode`.
+function two_squares(c: ptr<Canvas>, mode: i32) -> void {
+    c.erase_all()
+    c.no_stroke()
+    c.blend_mode(BLEND_NORMAL)
+    c.fill(0xff0000)
+    c.rect(10.0, 10.0, 20.0, 20.0)
+    c.blend_mode(mode)
+    c.fill(0x0000ff)
+    c.rect(20.0, 20.0, 20.0, 20.0)
+    c.blend_mode(BLEND_NORMAL)
+}
+
+test "inside draws only on what is there" {
+    let mut cv: Canvas = canvas_new(50, 50, 1.0)
+    let c: ptr<Canvas> = &cv
+    two_squares(c, BLEND_INSIDE)
+    expect blue(pixel(c, 25, 25)) == 255 and red(pixel(c, 25, 25)) == 0
+    expect alpha(pixel(c, 35, 35)) == 0
+    expect red(pixel(c, 15, 15)) == 255
+    canvas_free(c)
+}
+
+test "outside draws only on empty ground and clears the overlap" {
+    let mut cv: Canvas = canvas_new(50, 50, 1.0)
+    let c: ptr<Canvas> = &cv
+    two_squares(c, BLEND_OUTSIDE)
+    expect alpha(pixel(c, 25, 25)) == 0
+    expect blue(pixel(c, 35, 35)) == 255 and alpha(pixel(c, 35, 35)) == 255
+    expect red(pixel(c, 15, 15)) == 255
+    canvas_free(c)
+}
+
+test "mask keeps what is there under opaque paint and clears it under clear paint" {
+    let mut cv: Canvas = canvas_new(50, 50, 1.0)
+    let c: ptr<Canvas> = &cv
+    two_squares(c, BLEND_MASK)
+    expect red(pixel(c, 25, 25)) == 255 and blue(pixel(c, 25, 25)) == 0
+    expect alpha(pixel(c, 35, 35)) == 0
+    c.blend_mode(BLEND_MASK)
+    c.fill_a(0x000000, 0.5)
+    c.rect(10.0, 10.0, 5.0, 5.0)
+    expect near(alpha(pixel(c, 12, 12)), 128, 2)
+    expect alpha(pixel(c, 17, 17)) == 255
+    canvas_free(c)
+}
+
+test "under atop keeps the overlap on top of the paint" {
+    let mut cv: Canvas = canvas_new(50, 50, 1.0)
+    let c: ptr<Canvas> = &cv
+    two_squares(c, BLEND_UNDER_ATOP)
+    expect red(pixel(c, 25, 25)) == 255 and blue(pixel(c, 25, 25)) == 0
+    expect blue(pixel(c, 35, 35)) == 255
+    canvas_free(c)
+}
+
+test "copy replaces, also with see-through paint" {
+    let mut cv: Canvas = canvas_new(50, 50, 1.0)
+    let c: ptr<Canvas> = &cv
+    two_squares(c, BLEND_COPY)
+    expect blue(pixel(c, 25, 25)) == 255 and red(pixel(c, 25, 25)) == 0
+    c.blend_mode(BLEND_COPY)
+    c.fill_a(0x00ff00, 0.25)
+    c.rect(10.0, 10.0, 5.0, 5.0)
+    expect near(alpha(pixel(c, 12, 12)), 64, 2)
+    expect red(pixel(c, 12, 12)) == 0
+    canvas_free(c)
+}
+
+test "an edge that covers half a pixel mixes half" {
+    let mut cv: Canvas = canvas_new(50, 50, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0xff0000)
+    c.no_stroke()
+    c.blend_mode(BLEND_COPY)
+    c.fill(0x0000ff)
+    c.rect(10.5, 10.0, 10.0, 10.0)
+    expect near(red(pixel(c, 10, 15)), 128, 2) and near(blue(pixel(c, 10, 15)), 128, 2)
+    expect alpha(pixel(c, 10, 15)) == 255
+    c.blend_mode(BLEND_MASK)
+    c.rect(30.5, 10.0, 10.0, 10.0)
+    expect alpha(pixel(c, 30, 15)) == 255 and red(pixel(c, 30, 15)) == 255
+    canvas_free(c)
+}
+
+function over(c: ptr<Canvas>, ground: i32, paint: i32, mode: i32) -> u32 {
+    c.background(ground)
+    c.no_stroke()
+    c.blend_mode(mode)
+    c.fill(paint)
+    c.rect(0.0, 0.0, 20.0, 20.0)
+    c.blend_mode(BLEND_NORMAL)
+    return pixel(c, 10, 10)
+}
+
+test "color tints and keeps the light" {
+    let mut cv: Canvas = canvas_new(20, 20, 1.0)
+    let c: ptr<Canvas> = &cv
+    # Red paint on mid gray: the light of gray, 128, with the hue of red.
+    let v: u32 = over(c, 0x808080, 0xff0000, BLEND_COLOR)
+    let light: i32 = (30 * red(v) + 59 * green(v) + 11 * blue(v)) / 100
+    expect near(light, 128, 3)
+    expect red(v) > green(v) + 100 and green(v) == blue(v)
+    canvas_free(c)
+}
+
+test "luminosity takes the light of the paint and keeps the hue" {
+    let mut cv: Canvas = canvas_new(20, 20, 1.0)
+    let c: ptr<Canvas> = &cv
+    let v: u32 = over(c, 0x804020, 0xc0c0c0, BLEND_LUMINOSITY)
+    let light: i32 = (30 * red(v) + 59 * green(v) + 11 * blue(v)) / 100
+    expect near(light, 192, 3)
+    expect red(v) > green(v) and green(v) > blue(v)
+    canvas_free(c)
+}
+
+test "hue and saturation" {
+    let mut cv: Canvas = canvas_new(20, 20, 1.0)
+    let c: ptr<Canvas> = &cv
+    # The hue of blue on a dull red keeps how dull and how light it is.
+    let v: u32 = over(c, 0x996666, 0x0000ff, BLEND_HUE)
+    expect blue(v) > red(v) and red(v) == green(v)
+    expect near(blue(v) - red(v), 0x99 - 0x66, 3)
+    # Gray paint has no saturation, so the ground turns gray at its own light.
+    let w: u32 = over(c, 0xff0000, 0x808080, BLEND_SATURATION)
+    expect near(red(w), green(w), 1) and near(green(w), blue(w), 1)
+    expect near(red(w), 77, 3)
+    # A gray ground has no hue to keep, so it stays gray.
+    let g: u32 = over(c, 0x808080, 0x00ff00, BLEND_SATURATION)
+    expect near(red(g), 128, 2) and near(green(g), 128, 2)
+    canvas_free(c)
+}

@@ -3,6 +3,8 @@
 # for each pixel. BLEND_NORMAL draws over what is there. The other modes follow the W3C
 # compositing formulas, so they match a browser canvas and a design tool.
 
+import .blend_hsl { blend_hsl }
+
 extern {
     function sqrt(x: f64) -> f64
 }
@@ -27,6 +29,23 @@ export const BLEND_BEHIND: i32 = 14
 # Draws only where something is there already.
 export const BLEND_ATOP: i32 = 15
 export const BLEND_XOR: i32 = 16
+# The next five act inside the shape that is drawn.
+# Draws only where something is there, and replaces it.
+export const BLEND_INSIDE: i32 = 17
+# Draws only where nothing is there, and removes what is.
+export const BLEND_OUTSIDE: i32 = 18
+# Keeps what is there only where the paint is opaque.
+export const BLEND_MASK: i32 = 19
+# Keeps what is there where the paint is, with the paint behind it.
+export const BLEND_UNDER_ATOP: i32 = 20
+# Replaces what is there, also with see-through paint.
+export const BLEND_COPY: i32 = 21
+# The hue of the paint with the saturation and the light of what is there.
+export const BLEND_HUE: i32 = 22
+export const BLEND_SATURATION: i32 = 23
+# The hue and the saturation of the paint with the light of what is there. It tints a photo.
+export const BLEND_COLOR: i32 = 24
+export const BLEND_LUMINOSITY: i32 = 25
 
 function blend_channel(mode: i32, cb: f64, cs: f64) -> f64 {
     if mode == BLEND_MULTIPLY {
@@ -121,11 +140,14 @@ function to_byte(v: f64) -> u8 {
 # cov at one coverage per pixel. alpha scales the whole row. mask is null or one byte per pixel.
 export function blend_span(dst: ptr<u8>, src: ptr<f64>, cov: ptr<f64>, n: i32, alpha: f64, mode: i32, mask: ptr<u8>) -> void {
     let inv: f64 = 1.0 / 255.0
+    let mut mixed: array<f64, 3> = [0.0, 0.0, 0.0]
     for i in 0 to n {
-        let mut c: f64 = cov[i] * alpha
+        # geo is how much of the pixel the shape covers. c also holds the opacity.
+        let mut geo: f64 = cov[i]
         if mask != null {
-            c = c * (mask[i] as f64) * inv
+            geo = geo * (mask[i] as f64) * inv
         }
+        let c: f64 = geo * alpha
         if c < 0.002 {
             continue
         }
@@ -185,6 +207,34 @@ export function blend_span(dst: ptr<u8>, src: ptr<f64>, cov: ptr<f64>, n: i32, a
             rg = sg * ks + dg * kd
             rb = sb * ks + db * kd
             ra = sa * ks + da * kd
+        } elif mode >= BLEND_INSIDE and mode <= BLEND_COPY {
+            # The paint at full cover, then mixed in by how much of the pixel the shape covers.
+            let fr: f64 = src[o] * alpha
+            let fg: f64 = src[o + 1] * alpha
+            let fb: f64 = src[o + 2] * alpha
+            let fa: f64 = src[o + 3] * alpha
+            let mut ks3: f64 = 1.0
+            let mut kd3: f64 = 0.0
+            let mut pa: f64 = fa
+            if mode == BLEND_INSIDE {
+                ks3 = da
+                pa = fa * da
+            } elif mode == BLEND_OUTSIDE {
+                ks3 = 1.0 - da
+                pa = fa * (1.0 - da)
+            } elif mode == BLEND_MASK {
+                ks3 = 0.0
+                kd3 = fa
+                pa = da * fa
+            } elif mode == BLEND_UNDER_ATOP {
+                ks3 = 1.0 - da
+                kd3 = fa
+            }
+            let keep: f64 = 1.0 - geo
+            rr = dr * keep + (fr * ks3 + dr * kd3) * geo
+            rg = dg * keep + (fg * ks3 + dg * kd3) * geo
+            rb = db * keep + (fb * ks3 + db * kd3) * geo
+            ra = da * keep + pa * geo
         } else {
             # Separable modes. The mixed colour applies where source and backdrop overlap.
             let both: f64 = sa * da
@@ -206,9 +256,16 @@ export function blend_span(dst: ptr<u8>, src: ptr<f64>, cov: ptr<f64>, n: i32, a
                 bg = dg / da
                 bb = db / da
             }
-            rr = sr * ks2 + dr * kd2 + both * blend_channel(mode, br, ur)
-            rg = sg * ks2 + dg * kd2 + both * blend_channel(mode, bg, ug)
-            rb = sb * ks2 + db * kd2 + both * blend_channel(mode, bb, ub)
+            if mode >= BLEND_HUE {
+                blend_hsl(mode, br, bg, bb, ur, ug, ub, &mixed[0])
+                rr = sr * ks2 + dr * kd2 + both * mixed[0]
+                rg = sg * ks2 + dg * kd2 + both * mixed[1]
+                rb = sb * ks2 + db * kd2 + both * mixed[2]
+            } else {
+                rr = sr * ks2 + dr * kd2 + both * blend_channel(mode, br, ur)
+                rg = sg * ks2 + dg * kd2 + both * blend_channel(mode, bg, ug)
+                rb = sb * ks2 + db * kd2 + both * blend_channel(mode, bb, ub)
+            }
             ra = sa + da - both
         }
         if ra > 1.0 {
