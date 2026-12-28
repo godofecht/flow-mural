@@ -102,12 +102,15 @@ puts it on a layer. Each named value of the sketch is an input that variables an
 | --- | --- |
 | `canvas`, `shapes`, `gradients` | Fills, strokes, dashes, caps, joins, transforms, save and restore, 26 blend modes, linear, radial and conic gradients, rectangles, round rectangles, circles, arcs, pies, rings, polygons, stars and free paths |
 | `clip` | Clips from rectangles, any shapes and text, nested |
+| `layer` | A group of shapes put down as one, with one opacity, a blend mode or a drop shadow |
+| `hit` | Whether a point lies in a shape, by its fill rule and transform |
 | `image`, `png`, `png_save` | PNG and PPM pictures, drawn whole or in parts, and saved as PNG |
 | `text`, `font` | Two built-in faces of Barlow, any TrueType file, alignment, tracking, word wrap |
 | `anim` | 31 easings, tweens, springs, key frame tracks, stagger |
 | `fx`, `fx_color` | Blur, bloom, feedback, color split, pixelate, grade, vignette, grain, posterize, invert, CRT |
 | `sound` | A waveform, a spectrum and a loudness from raw samples, and a beat clock |
-| `widgets`, `viz`, `panel` | Knob, slider, toggle, button, XY pad, meter, scope, spectrum bars, a panel of named values, themes |
+| `widgets`, `controls` | Knob, slider, toggle, button, XY pad, checkbox, choice, tabs, stepper, fader, number box, progress bar, themes |
+| `viz`, `panel` | Meter, scope, spectrum bars, a panel of named values |
 | `sketch`, `window`, `embed` | The sketch loop, pointer and keys, named values, the window, the C interface |
 
 Pixels stay between frames in the window, in a recording and in a host. A recording is the same
@@ -123,13 +126,13 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | Canvas2D: paths, fills, strokes, gradients, transforms | Done |
 | 26 composite modes | All 26 |
 | Clipping | Done, and text can be a clip |
-| Path booleans, hit testing | Missing |
+| Path booleans, hit testing | Hit testing is done. Path booleans are missing |
 | Images | PNG and PPM, whole or in parts. JPEG is missing |
-| Shadows | Missing. Blur and bloom cover glow |
+| Shadows | A drop shadow for any layer. Inner shadows are missing |
 | Fonts and text | Done for one line and wrapped text. Kerning, paragraphs, markdown and text input are missing |
 | 7 post effects | All 7, and blur, feedback, posterize and invert |
 | Easings and Tween | Done, and springs and key frame tracks |
-| About 45 control classes | 8 |
+| About 45 control classes | 15 |
 | Theme | Dark, light and custom colors |
 | Parameters | Named values with a panel and host access |
 | SkSL runtime shaders | Flow shaders run under `flow shader`, in YUI and in Kahlo. They do not mix into the canvas |
@@ -167,7 +170,7 @@ silicon laptop, across runs:
 ## Tests
 
 ```
-flow test              76 checks of pixels, motion, effects, text, controls, clips, blends, pictures and sound
+flow test              90 checks of pixels, motion, effects, text, controls, clips, blends, layers, pictures and sound
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
