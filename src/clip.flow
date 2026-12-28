@@ -1,0 +1,120 @@
+# @module mural.clip
+# Clipping. A clip limits where later drawing lands. `save` and `restore` bound it.
+#
+#     c.save()
+#     c.clip_rect(20.0, 20.0, 200.0, 100.0)     # a rectangle
+#     ...
+#     c.restore()
+#
+#     c.save()
+#     c.begin_clip()                             # any shapes, also text
+#     c.circle(160.0, 120.0, 80.0)
+#     c.end_clip()
+#     ...
+#     c.restore()
+#
+# A clip inside a clip keeps the part that both cover. Shape clips have soft edges like fills do.
+
+import .canvas { Canvas, canvas_add_fill }
+import .path { path_clear, path_rect }
+import .mat { Mat, mat_x, mat_y }
+import .raster { FILL_NONZERO, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
+    function floor(x: f64) -> f64
+}
+
+# How many shape clips can sit inside each other. A deeper one is ignored.
+export const CLIP_LEVELS: i32 = 6
+
+# Starts a clip made of shapes. Until `end_clip`, shapes and text add to the clip and draw nothing.
+export function begin_clip(c: ptr<Canvas>) -> void {
+    raster_done(&c.ras)
+    c.clipping = true
+}
+
+# Ends the clip started by `begin_clip`. Later drawing lands only inside its shapes.
+export function end_clip(c: ptr<Canvas>) -> void {
+    if not c.clipping {
+        return
+    }
+    c.clipping = false
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let size: i64 = (w as i64) * (h as i64)
+    if c.mask_depth >= CLIP_LEVELS {
+        raster_done(&c.ras)
+        return
+    }
+    if c.mask_stack == null {
+        c.mask_stack = calloc(size * (CLIP_LEVELS as i64), 1) as ptr<u8>
+    }
+    let level: i32 = c.mask_depth
+    let mask: ptr<u8> = &c.mask_stack[(level as i64) * size]
+    memset(mask as ptr<void>, 0, size)
+    if not raster_empty(&c.ras) {
+        let y0: i32 = raster_y0(&c.ras)
+        let y1: i32 = raster_y1(&c.ras)
+        let x0: i32 = raster_x0(&c.ras)
+        let x1: i32 = raster_x1(&c.ras)
+        for y in y0 to y1 {
+            raster_row(&c.ras, y, FILL_NONZERO, c.cov)
+            for x in x0 to x1 {
+                let mut v: f64 = c.cov[x - x0] * 255.0
+                if c.st.mask > 0 {
+                    # Inside an outer clip: keep the part both cover.
+                    v = v * (c.mask_stack[((c.st.mask - 1) as i64) * size + ((y * w + x) as i64)] as f64) / 255.0
+                }
+                mask[y * w + x] = (v + 0.5) as u8
+            }
+        }
+    }
+    raster_done(&c.ras)
+    c.mask_depth = level + 1
+    c.st.mask = level + 1
+}
+
+# Limits later drawing to a rectangle. Under a rotation it becomes a shape clip.
+export function clip_rect(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64) -> void {
+    let m: Mat = c.st.m
+    if m.b != 0.0 or m.c != 0.0 {
+        begin_clip(c)
+        path_clear(&c.path)
+        path_rect(&c.path, x, y, w, h)
+        canvas_add_fill(c, &c.path)
+        end_clip(c)
+        return
+    }
+    let ax: f64 = mat_x(m, x, y)
+    let ay: f64 = mat_y(m, x, y)
+    let bx: f64 = mat_x(m, x + w, y + h)
+    let by: f64 = mat_y(m, x + w, y + h)
+    let mut x0: i32 = floor(ax + 0.5) as i32
+    let mut x1: i32 = floor(bx + 0.5) as i32
+    let mut y0: i32 = floor(ay + 0.5) as i32
+    let mut y1: i32 = floor(by + 0.5) as i32
+    if x1 < x0 {
+        let t: i32 = x0
+        x0 = x1
+        x1 = t
+    }
+    if y1 < y0 {
+        let t: i32 = y0
+        y0 = y1
+        y1 = t
+    }
+    if x0 > c.st.cx0 {
+        c.st.cx0 = x0
+    }
+    if y0 > c.st.cy0 {
+        c.st.cy0 = y0
+    }
+    if x1 < c.st.cx1 {
+        c.st.cx1 = x1
+    }
+    if y1 < c.st.cy1 {
+        c.st.cy1 = y1
+    }
+}

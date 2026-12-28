@@ -39,7 +39,7 @@ export struct CanvasState {
     cy0: i32,
     cx1: i32,
     cy1: i32,
-    masked: bool,
+    mask: i32,
     dash_n: i32,
     dash_off: f64,
     font: i32,
@@ -71,6 +71,7 @@ export struct Canvas {
     mask: ptr<u8>,
     mask_stack: ptr<u8>,
     mask_depth: i32,
+    clipping: bool,
     scratch_a: ptr<u8>,
     scratch_b: ptr<u8>,
     prev: ptr<u8>
@@ -91,7 +92,7 @@ function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
         cy0: 0,
         cx1: pw,
         cy1: ph,
-        masked: false,
+        mask: 0,
         dash_n: 0,
         dash_off: 0.0,
         font: 0,
@@ -128,6 +129,7 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         mask: null,
         mask_stack: null,
         mask_depth: 0,
+        clipping: false,
         scratch_a: null,
         scratch_b: null,
         prev: null
@@ -192,6 +194,7 @@ export function begin_frame(c: ptr<Canvas>) -> void {
     c.depth = 0
     c.ngrad = 0
     c.mask_depth = 0
+    c.clipping = false
     path_clear(&c.path)
 }
 
@@ -228,14 +231,11 @@ export function restore(c: ptr<Canvas>) -> void {
         return
     }
     c.depth = c.depth - 1
-    let was_masked: bool = c.st.masked
     c.st = c.stack[c.depth]
     for i in 0 to DASH_MAX {
         c.dash[i] = c.dash_stack[c.depth * DASH_MAX + i]
     }
-    if was_masked and c.mask_depth > 0 {
-        c.mask_depth = c.mask_depth - 1
-    }
+    c.mask_depth = c.st.mask
 }
 
 export function translate(c: ptr<Canvas>, x: f64, y: f64) -> void {
@@ -418,6 +418,10 @@ export function conic(c: ptr<Canvas>, cx: f64, cy: f64, angle: f64) -> ptr<Gradi
 
 # Paints the coverage in the raster with p and empties the raster.
 export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
+    # Between begin_clip and end_clip the outlines stay in the raster and become the clip.
+    if c.clipping {
+        return
+    }
     if raster_empty(&c.ras) {
         raster_done(&c.ras)
         return
@@ -442,8 +446,8 @@ export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
         }
         paint_span(p, y, xa, xb - xa, c.row)
         let mut mk: ptr<u8> = null
-        if c.st.masked and c.mask_depth > 0 {
-            mk = &c.mask_stack[(c.mask_depth - 1) * sw * c.s.h + y * sw + xa]
+        if c.st.mask > 0 {
+            mk = &c.mask_stack[(c.st.mask - 1) * sw * c.s.h + y * sw + xa]
         }
         blend_span(&c.s.px[(y * sw + xa) * 4], c.row, &c.cov[xa - x0], xb - xa, c.st.alpha, c.st.blend, mk)
     }
@@ -476,6 +480,10 @@ export function canvas_add_fill(c: ptr<Canvas>, p: ptr<Path>) -> void {
 
 # Fills and strokes p with the current fill and stroke.
 export function draw_path(c: ptr<Canvas>, p: ptr<Path>) -> void {
+    if c.clipping {
+        canvas_add_fill(c, p)
+        return
+    }
     if c.st.has_fill {
         canvas_add_fill(c, p)
         canvas_flush(c, &c.st.fill, c.st.rule)

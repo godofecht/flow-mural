@@ -1,0 +1,161 @@
+# Checks for clipping.
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, background, fill, no_stroke, save, restore, translate, rotate, begin_frame }
+import mural.shapes { rect, circle }
+import mural.clip { clip_rect, begin_clip, end_clip }
+import mural.text { text, text_size }
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+function start(c: ptr<Canvas>) -> void {
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+}
+
+test "a rectangle clip keeps drawing inside it and restore lifts it" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.save()
+    c.clip_rect(20.0, 20.0, 30.0, 30.0)
+    c.rect(0.0, 0.0, 100.0, 100.0)
+    c.restore()
+    expect red(pixel(c, 25, 25)) == 255
+    expect red(pixel(c, 49, 49)) == 255
+    expect red(pixel(c, 50, 50)) == 0
+    expect red(pixel(c, 19, 25)) == 0
+    c.rect(60.0, 60.0, 10.0, 10.0)
+    expect red(pixel(c, 65, 65)) == 255
+    canvas_free(c)
+}
+
+test "two rectangle clips keep what both cover" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.clip_rect(10.0, 10.0, 50.0, 50.0)
+    c.clip_rect(40.0, 40.0, 50.0, 50.0)
+    c.rect(0.0, 0.0, 100.0, 100.0)
+    expect red(pixel(c, 45, 45)) == 255
+    expect red(pixel(c, 30, 30)) == 0
+    expect red(pixel(c, 70, 70)) == 0
+    canvas_free(c)
+}
+
+test "a clip follows the transform" {
+    let mut cv: Canvas = canvas_new(100, 100, 2.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.translate(10.0, 0.0)
+    c.clip_rect(0.0, 0.0, 20.0, 20.0)
+    c.rect(-50.0, -50.0, 200.0, 200.0)
+    expect red(pixel(c, 30, 10)) == 255
+    expect red(pixel(c, 59, 39)) == 255
+    expect red(pixel(c, 61, 10)) == 0
+    expect red(pixel(c, 18, 10)) == 0
+    canvas_free(c)
+}
+
+test "a circle clip has a round soft edge" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.save()
+    c.begin_clip()
+    c.circle(50.0, 50.0, 30.0)
+    c.end_clip()
+    # The clip itself draws nothing.
+    expect red(pixel(c, 50, 50)) == 0
+    c.rect(0.0, 0.0, 100.0, 100.0)
+    c.restore()
+    expect red(pixel(c, 50, 50)) == 255
+    expect red(pixel(c, 50, 22)) == 255
+    expect red(pixel(c, 25, 25)) == 0
+    expect red(pixel(c, 78, 78)) == 0
+    let mut soft: i32 = 0
+    for x in 15 to 25 {
+        let v: i32 = red(pixel(c, x, 50))
+        if v > 0 and v < 255 {
+            soft = soft + 1
+        }
+    }
+    expect soft >= 1
+    c.rect(0.0, 0.0, 10.0, 10.0)
+    expect red(pixel(c, 5, 5)) == 255
+    canvas_free(c)
+}
+
+test "a clip inside a clip keeps what both cover, and the outer one comes back" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.save()
+    c.begin_clip()
+    c.circle(40.0, 50.0, 25.0)
+    c.end_clip()
+    c.save()
+    c.begin_clip()
+    c.circle(60.0, 50.0, 25.0)
+    c.end_clip()
+    c.rect(0.0, 0.0, 100.0, 100.0)
+    expect red(pixel(c, 50, 50)) == 255
+    expect red(pixel(c, 25, 50)) == 0
+    expect red(pixel(c, 75, 50)) == 0
+    c.restore()
+    c.rect(0.0, 0.0, 100.0, 100.0)
+    expect red(pixel(c, 25, 50)) == 255
+    expect red(pixel(c, 75, 50)) == 0
+    c.restore()
+    canvas_free(c)
+}
+
+test "a rotated rectangle clip is a diamond" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.translate(50.0, 50.0)
+    c.rotate(0.7853981633974483)
+    c.clip_rect(-20.0, -20.0, 40.0, 40.0)
+    c.rect(-100.0, -100.0, 200.0, 200.0)
+    expect red(pixel(c, 50, 50)) == 255
+    expect red(pixel(c, 50, 26)) == 255
+    expect red(pixel(c, 33, 33)) == 0
+    canvas_free(c)
+}
+
+test "text can be a clip" {
+    let mut cv: Canvas = canvas_new(200, 80, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.text_size(60.0)
+    c.begin_clip()
+    c.text("III", 20.0, 60.0)
+    c.end_clip()
+    c.rect(0.0, 0.0, 200.0, 80.0)
+    let mut lit: i32 = 0
+    for x in 0 to 200 {
+        if red(pixel(c, x, 40)) > 200 {
+            lit = lit + 1
+        }
+    }
+    expect lit > 10 and lit < 80
+    expect red(pixel(c, 5, 40)) == 0
+    canvas_free(c)
+}
+
+test "a new frame lifts every clip" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    start(c)
+    c.begin_clip()
+    c.circle(50.0, 50.0, 10.0)
+    c.end_clip()
+    c.clip_rect(40.0, 40.0, 5.0, 5.0)
+    c.begin_frame()
+    start(c)
+    c.rect(0.0, 0.0, 100.0, 100.0)
+    expect red(pixel(c, 5, 5)) == 255
+    canvas_free(c)
+}
