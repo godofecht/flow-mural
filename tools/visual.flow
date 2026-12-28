@@ -1,0 +1,683 @@
+# Turns one Flow shader into two files that Kahlo and YUI read.
+#
+#   mural visual in.fsl out_folder
+#
+# The input is the Flow Shader Language of `flow shader`: `fn` helpers and one `shader fill`. A
+# `let` in the shader body that ends in `# param 0 to 10` or `# param color` becomes an input:
+#
+#     shader fill dots {
+#         let spacing: f32 = 10.0                          # param 4 to 40
+#         let ink: vec4 = vec4(0.95, 0.95, 0.95, 1.0)      # param color
+#         ...
+#         color = vec4(ink.rgb, a)
+#     }
+#
+# The file still runs under `flow shader`, where the inputs are constants. Written out:
+#
+#   out_folder/kahlo/<Name>.frag   a Kahlo visual, for the code card or a pack
+#   out_folder/yui/<name>.frag     GLSL 450 for a YUI `shader` block
+#   out_folder/yui/<name>.yui      that block, ready to paste or import
+#
+# `color` in the input is not premultiplied. Both outputs multiply it by its alpha at the end.
+
+import std.process { proc_argc, proc_argv }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function realloc(p: ptr<void>, size: i64) -> ptr<void>
+    function fopen(path: string, mode: string) -> ptr<void>
+    function fclose(f: ptr<void>) -> i32
+    function fread(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+    function fwrite(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+    function fseek(f: ptr<void>, off: i64, whence: i32) -> i32
+    function ftell(f: ptr<void>) -> i64
+    function strlen(s: string) -> i64
+    function printf(fmt: string, ...) -> i32
+    function snprintf(buf: ptr<u8>, n: i64, fmt: string, ...) -> i32
+    function mkdir(path: string, mode: i32) -> i32
+    function atof(s: ptr<u8>) -> f64
+}
+
+const KAHLO: i32 = 0
+const YUI: i32 = 1
+const MAX_PARAMS: i32 = 32
+
+struct Buf {
+    p: ptr<u8>,
+    n: i32,
+    cap: i32
+}
+
+function buf_new() -> Buf {
+    return Buf { p: calloc(4096, 1) as ptr<u8>, n: 0, cap: 4096 }
+}
+
+function put(b: ptr<Buf>, ch: i32) -> void {
+    if b.n + 2 >= b.cap {
+        b.cap = b.cap * 2
+        b.p = realloc(b.p as ptr<void>, b.cap as i64) as ptr<u8>
+    }
+    b.p[b.n] = ch as u8
+    b.n = b.n + 1
+    b.p[b.n] = 0
+}
+
+function puts(b: ptr<Buf>, s: string) -> void {
+    let p: ptr<u8> = s as ptr<u8>
+    let n: i32 = strlen(s) as i32
+    for i in 0 to n {
+        put(b, p[i] as i32)
+    }
+}
+
+function putn(b: ptr<Buf>, src: ptr<u8>, a: i32, e: i32) -> void {
+    for i in a to e {
+        put(b, src[i] as i32)
+    }
+}
+
+function is_word(c: i32) -> bool {
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95
+}
+
+function is_space(c: i32) -> bool {
+    return c == 32 or c == 9 or c == 13
+}
+
+function word_is(src: ptr<u8>, a: i32, e: i32, w: string) -> bool {
+    let p: ptr<u8> = w as ptr<u8>
+    let n: i32 = strlen(w) as i32
+    if e - a != n {
+        return false
+    }
+    for i in 0 to n {
+        if src[a + i] != p[i] {
+            return false
+        }
+    }
+    return true
+}
+
+# True when the text from a starts with the word w followed by something that ends a word.
+function starts(src: ptr<u8>, a: i32, e: i32, w: string) -> bool {
+    let n: i32 = strlen(w) as i32
+    if a + n > e {
+        return false
+    }
+    if not word_is(src, a, a + n, w) {
+        return false
+    }
+    return a + n == e or not is_word(src[a + n] as i32)
+}
+
+function skip_space(src: ptr<u8>, a: i32, e: i32) -> i32 {
+    let mut i: i32 = a
+    while i < e and is_space(src[i] as i32) {
+        i = i + 1
+    }
+    return i
+}
+
+# The inputs found in the shader body.
+struct Params {
+    names: ptr<u8>,
+    kind: ptr<i32>,
+    start: ptr<u8>,
+    range: ptr<u8>,
+    n: i32
+}
+
+function param_name(ps: ptr<Params>, i: i32) -> ptr<u8> {
+    return &ps.names[i * 64]
+}
+
+function is_param(ps: ptr<Params>, src: ptr<u8>, a: i32, e: i32) -> bool {
+    for i in 0 to ps.n {
+        if word_is(src, a, e, param_name(ps, i) as string) {
+            return true
+        }
+    }
+    return false
+}
+
+# Copies code from a to e into out, renaming what differs between the Flow shader and GLSL.
+function rewrite(out: ptr<Buf>, src: ptr<u8>, a: i32, e: i32, target: i32, ps: ptr<Params>) -> void {
+    let mut i: i32 = a
+    while i < e {
+        let c: i32 = src[i] as i32
+        if is_word(c) and not (c >= 48 and c <= 57) {
+            let mut j: i32 = i
+            while j < e and is_word(src[j] as i32) {
+                j = j + 1
+            }
+            let member: bool = i > a and src[i - 1] == 46
+            if member {
+                putn(out, src, i, j)
+            } elif word_is(src, i, j, "f32") {
+                puts(out, "float")
+            } elif word_is(src, i, j, "i32") {
+                puts(out, "int")
+            } elif word_is(src, i, j, "color") {
+                puts(out, "fsl_color")
+            } elif word_is(src, i, j, "resolution") {
+                if target == YUI {
+                    puts(out, "params.resolution.xy")
+                } else {
+                    puts(out, "resolution.xy")
+                }
+            } elif word_is(src, i, j, "time") and target == YUI {
+                puts(out, "params.time")
+            } elif target == YUI and is_param(ps, src, i, j) {
+                puts(out, "params.")
+                putn(out, src, i, j)
+            } else {
+                putn(out, src, i, j)
+            }
+            i = j
+        } else {
+            # A number keeps its letters, as in 1e5.
+            if c >= 48 and c <= 57 {
+                while i < e and (is_word(src[i] as i32) or src[i] == 46) {
+                    put(out, src[i] as i32)
+                    i = i + 1
+                }
+            } else {
+                put(out, c)
+                i = i + 1
+            }
+        }
+    }
+}
+
+function depth_change(src: ptr<u8>, a: i32, e: i32) -> i32 {
+    let mut d: i32 = 0
+    for i in a to e {
+        if src[i] == 40 or src[i] == 91 {
+            d = d + 1
+        }
+        if src[i] == 41 or src[i] == 93 {
+            d = d - 1
+        }
+    }
+    return d
+}
+
+# True when a statement that ends with this character goes on in the next line.
+function continues(c: i32) -> bool {
+    return c == 44 or c == 40 or c == 43 or c == 45 or c == 42 or c == 47 or c == 61 or c == 60 or c == 62 or c == 38 or c == 124 or c == 63 or c == 58 or c == 123 or c == 125
+}
+
+# `name: T, other: U` as `T name, U other`.
+function fn_args(out: ptr<Buf>, src: ptr<u8>, a: i32, e: i32, target: i32, ps: ptr<Params>) -> void {
+    let mut i: i32 = a
+    let mut first: bool = true
+    while i < e {
+        i = skip_space(src, i, e)
+        let n0: i32 = i
+        while i < e and is_word(src[i] as i32) {
+            i = i + 1
+        }
+        let n1: i32 = i
+        i = skip_space(src, i, e)
+        if i < e and src[i] == 58 {
+            i = skip_space(src, i + 1, e)
+        }
+        let t0: i32 = i
+        while i < e and src[i] != 44 {
+            i = i + 1
+        }
+        let mut t1: i32 = i
+        while t1 > t0 and is_space(src[t1 - 1] as i32) {
+            t1 = t1 - 1
+        }
+        if n1 > n0 {
+            if not first {
+                puts(out, ", ")
+            }
+            rewrite(out, src, t0, t1, target, ps)
+            put(out, 32)
+            putn(out, src, n0, n1)
+            first = false
+        }
+        i = i + 1
+    }
+}
+
+function find_char(src: ptr<u8>, a: i32, e: i32, ch: i32) -> i32 {
+    for i in a to e {
+        if src[i] == ch {
+            return i
+        }
+    }
+    return -1
+}
+
+function find_word(src: ptr<u8>, a: i32, e: i32, w: string) -> i32 {
+    let n: i32 = strlen(w) as i32
+    let mut i: i32 = a
+    while i + n <= e {
+        if word_is(src, i, i + n, w) and (i == a or not is_word(src[i - 1] as i32)) and (i + n == e or not is_word(src[i + n] as i32)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+function indent(out: ptr<Buf>, n: i32) -> void {
+    for i in 0 to n {
+        puts(out, "    ")
+    }
+}
+
+# Translates the code of one line. `a` to `e` holds no comment and no outer space. Returns the
+# kind of line: 0 a statement, 1 the start of the shader, 2 the end of the shader.
+function line_code(out: ptr<Buf>, src: ptr<u8>, a: i32, e: i32, target: i32, ps: ptr<Params>, in_main: ptr<bool>, braces: ptr<i32>, parens: ptr<i32>) -> i32 {
+    let mut kind: i32 = 0
+    let opens: bool = e > a and src[e - 1] == 123
+    let mut body_end: i32 = e
+    if opens {
+        body_end = e - 1
+        while body_end > a and is_space(src[body_end - 1] as i32) {
+            body_end = body_end - 1
+        }
+    }
+    let mut level: i32 = braces[0]
+    if e > a and src[a] == 125 {
+        level = level - 1
+    }
+    if in_main[0] and level == 0 and e > a and src[a] == 125 {
+        indent(out, 1)
+        puts(out, "color = vec4(fsl_color.rgb * fsl_color.a, fsl_color.a);\n}")
+        in_main[0] = false
+        braces[0] = 0
+        return 2
+    }
+    indent(out, level)
+    if starts(src, a, e, "shader") {
+        puts(out, "void main()\n{\n    vec4 fsl_color = vec4(0.0);")
+        in_main[0] = true
+        braces[0] = 1
+        return 1
+    }
+    if starts(src, a, e, "fn") {
+        let name0: i32 = skip_space(src, a + 2, e)
+        let open: i32 = find_char(src, a, e, 40)
+        let close: i32 = find_char(src, a, e, 41)
+        let arrow: i32 = find_char(src, close, e, 62)
+        if arrow > 0 {
+            rewrite(out, src, skip_space(src, arrow + 1, body_end), body_end, target, ps)
+        } else {
+            puts(out, "void")
+        }
+        put(out, 32)
+        putn(out, src, name0, open)
+        put(out, 40)
+        fn_args(out, src, open + 1, close, target, ps)
+        puts(out, ")\n{")
+        braces[0] = braces[0] + 1
+        return 0
+    }
+    if starts(src, a, e, "let") or starts(src, a, e, "var") {
+        let n0: i32 = skip_space(src, a + 3, e)
+        let colon: i32 = find_char(src, n0, e, 58)
+        let eq: i32 = find_char(src, n0, e, 61)
+        if colon > 0 and eq > colon {
+            let mut t1: i32 = eq
+            while t1 > colon and is_space(src[t1 - 1] as i32) {
+                t1 = t1 - 1
+            }
+            rewrite(out, src, skip_space(src, colon + 1, eq), t1, target, ps)
+            put(out, 32)
+            let mut n1: i32 = colon
+            while n1 > n0 and is_space(src[n1 - 1] as i32) {
+                n1 = n1 - 1
+            }
+            putn(out, src, n0, n1)
+            put(out, 32)
+            rewrite(out, src, eq, e, target, ps)
+        } else {
+            rewrite(out, src, a, e, target, ps)
+        }
+    } elif starts(src, a, e, "for") and opens {
+        let v0: i32 = skip_space(src, a + 3, e)
+        let in_at: i32 = find_word(src, v0, e, "in")
+        let to_at: i32 = find_word(src, v0, e, "to")
+        puts(out, "for (int ")
+        putn(out, src, v0, in_at - 1)
+        puts(out, " = ")
+        rewrite(out, src, skip_space(src, in_at + 2, e), to_at - 1, target, ps)
+        puts(out, "; ")
+        putn(out, src, v0, in_at - 1)
+        puts(out, " < ")
+        rewrite(out, src, skip_space(src, to_at + 2, e), body_end, target, ps)
+        puts(out, "; ")
+        putn(out, src, v0, in_at - 1)
+        puts(out, "++)\n")
+        indent(out, level)
+        put(out, 123)
+    } elif opens and (starts(src, a, e, "if") or find_word(src, a, e, "if") > 0) {
+        let at: i32 = find_word(src, a, e, "if")
+        putn(out, src, a, at)
+        puts(out, "if (")
+        rewrite(out, src, skip_space(src, at + 2, e), body_end, target, ps)
+        puts(out, ")\n")
+        indent(out, level)
+        put(out, 123)
+    } else {
+        rewrite(out, src, a, e, target, ps)
+    }
+    parens[0] = parens[0] + depth_change(src, a, e)
+    if e > a and parens[0] <= 0 and not continues(src[e - 1] as i32) {
+        put(out, 59)
+        parens[0] = 0
+    }
+    if opens {
+        braces[0] = braces[0] + 1
+    }
+    if e > a and src[a] == 125 {
+        braces[0] = braces[0] - 1
+    }
+    return kind
+}
+
+# Where the comment of a line starts, or e when it has none.
+function comment_at(src: ptr<u8>, a: i32, e: i32) -> i32 {
+    for i in a to e {
+        if src[i] == 35 {
+            return i
+        }
+    }
+    return e
+}
+
+# Reads `let name: T = value  # param ...` lines of the shader body into ps.
+function collect(src: ptr<u8>, len: i32, ps: ptr<Params>) -> void {
+    let mut a: i32 = 0
+    while a < len {
+        let mut e: i32 = a
+        while e < len and src[e] != 10 {
+            e = e + 1
+        }
+        let c: i32 = comment_at(src, a, e)
+        let s: i32 = skip_space(src, a, c)
+        let p: i32 = skip_space(src, c + 1, e)
+        if c < e and starts(src, s, c, "let") and starts(src, p, e, "param") and ps.n < MAX_PARAMS {
+            let n0: i32 = skip_space(src, s + 3, c)
+            let colon: i32 = find_char(src, n0, c, 58)
+            let eq: i32 = find_char(src, n0, c, 61)
+            if colon > 0 and eq > colon {
+                let i: i32 = ps.n
+                let mut n1: i32 = colon
+                while n1 > n0 and is_space(src[n1 - 1] as i32) {
+                    n1 = n1 - 1
+                }
+                for k in 0 to (n1 - n0) {
+                    ps.names[i * 64 + k] = src[n0 + k]
+                }
+                let mut v0: i32 = skip_space(src, eq + 1, c)
+                let mut v1: i32 = c
+                while v1 > v0 and is_space(src[v1 - 1] as i32) {
+                    v1 = v1 - 1
+                }
+                for k in 0 to (v1 - v0) {
+                    if k < 126 {
+                        ps.start[i * 128 + k] = src[v0 + k]
+                    }
+                }
+                let r0: i32 = skip_space(src, p + 5, e)
+                ps.kind[i] = 0
+                if starts(src, r0, e, "color") {
+                    ps.kind[i] = 1
+                }
+                for k in 0 to (e - r0) {
+                    if k < 62 and src[r0 + k] != 13 {
+                        ps.range[i * 64 + k] = src[r0 + k]
+                    }
+                }
+                ps.n = ps.n + 1
+            }
+        }
+        a = e + 1
+    }
+}
+
+# Writes a `vec4(r, g, b, a)` start value as #rrggbb or #rrggbbaa.
+function hex_color(out: ptr<Buf>, v: ptr<u8>) -> void {
+    let n: i32 = strlen(v as string) as i32
+    let mut i: i32 = find_char(v, 0, n, 40) + 1
+    let mut parts: array<i32, 4> = [255, 255, 255, 255]
+    let mut k: i32 = 0
+    while i < n and k < 4 {
+        i = skip_space(v, i, n)
+        let x: f64 = atof(&v[i])
+        let mut b: i32 = (x * 255.0 + 0.5) as i32
+        if b < 0 {
+            b = 0
+        }
+        if b > 255 {
+            b = 255
+        }
+        parts[k] = b
+        k = k + 1
+        while i < n and v[i] != 44 {
+            i = i + 1
+        }
+        i = i + 1
+    }
+    let text: ptr<u8> = calloc(16, 1) as ptr<u8>
+    if parts[3] == 255 {
+        snprintf(text, 16, "#%02x%02x%02x", parts[0], parts[1], parts[2])
+    } else {
+        snprintf(text, 16, "#%02x%02x%02x%02x", parts[0], parts[1], parts[2], parts[3])
+    }
+    puts(out, text as string)
+}
+
+# The helper functions of the Flow shader library that the code names.
+function prelude(out: ptr<Buf>, src: ptr<u8>, len: i32) -> void {
+    let noise: bool = find_word(src, 0, len, "noise") >= 0 or find_word(src, 0, len, "fbm") >= 0
+    if find_word(src, 0, len, "hash") >= 0 or noise {
+        puts(out, "float hash(float p)\n{\n    p = fract(p * 0.1031);\n    p *= p + 33.33;\n    p *= p + p;\n    return fract(p);\n}\n\n")
+        puts(out, "float hash(vec2 p)\n{\n    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n    p3 += dot(p3, p3.yzx + 33.33);\n    return fract((p3.x + p3.y) * p3.z);\n}\n\n")
+    }
+    if noise {
+        puts(out, "float noise(vec2 p)\n{\n    vec2 i = floor(p);\n    vec2 f = fract(p);\n    float a = hash(i);\n    float b = hash(i + vec2(1.0, 0.0));\n    float c = hash(i + vec2(0.0, 1.0));\n    float d = hash(i + vec2(1.0, 1.0));\n    vec2 u = f * f * (3.0 - 2.0 * f);\n    return mix(a, b, u.x) + (c - a) * u.y * (1.0 - u.x) + (d - b) * u.x * u.y;\n}\n\n")
+    }
+    if find_word(src, 0, len, "fbm") >= 0 {
+        puts(out, "float fbm(vec2 p)\n{\n    float v = 0.0;\n    float a = 0.5;\n    for (int i = 0; i < 5; i++)\n    {\n        v += a * noise(p);\n        p *= 2.0;\n        a *= 0.5;\n    }\n    return v;\n}\n\n")
+    }
+    if find_word(src, 0, len, "palette") >= 0 {
+        puts(out, "vec3 palette(float t)\n{\n    return vec3(0.5) + vec3(0.5) * cos(6.28318 * (vec3(1.0) * t + vec3(0.00, 0.33, 0.67)));\n}\n\n")
+    }
+    if find_word(src, 0, len, "saturate") >= 0 {
+        puts(out, "float saturate(float x) { return clamp(x, 0.0, 1.0); }\nvec3 saturate(vec3 x) { return clamp(x, 0.0, 1.0); }\n\n")
+    }
+    if find_word(src, 0, len, "atan2") >= 0 {
+        puts(out, "float atan2(float y, float x) { return atan(y, x); }\n\n")
+    }
+}
+
+# Translates the functions and the shader body.
+function body(out: ptr<Buf>, src: ptr<u8>, len: i32, target: i32, ps: ptr<Params>) -> void {
+    let mut in_main: bool = false
+    let mut braces: i32 = 0
+    let mut parens: i32 = 0
+    let mut a: i32 = 0
+    let mut started: bool = false
+    while a < len {
+        let mut e: i32 = a
+        while e < len and src[e] != 10 {
+            e = e + 1
+        }
+        let c: i32 = comment_at(src, a, e)
+        let s: i32 = skip_space(src, a, c)
+        let mut t: i32 = c
+        while t > s and is_space(src[t - 1] as i32) {
+            t = t - 1
+        }
+        let p: i32 = skip_space(src, c + 1, e)
+        let is_input: bool = c < e and starts(src, s, c, "let") and starts(src, p, e, "param")
+        if t > s and not is_input {
+            started = true
+            line_code(out, src, s, t, target, ps, &in_main, &braces, &parens)
+            if c < e and started {
+                puts(out, "  //")
+                putn(out, src, c + 1, e)
+            }
+            put(out, 10)
+        } elif t == s and c == e and started and braces > 0 {
+            put(out, 10)
+        }
+        a = e + 1
+    }
+}
+
+function write_file(path: ptr<u8>, b: ptr<Buf>) -> bool {
+    let f: ptr<void> = fopen(path as string, "wb")
+    if f == null {
+        return false
+    }
+    fwrite(b.p as ptr<void>, 1, b.n as i64, f)
+    fclose(f)
+    return true
+}
+
+function main() -> i32 {
+    if proc_argc() < 3 {
+        printf("usage: mural visual in.fsl out_folder\n")
+        return 2
+    }
+    let f: ptr<void> = fopen(proc_argv(1), "rb")
+    if f == null {
+        printf("mural visual: cannot read %s\n", proc_argv(1))
+        return 1
+    }
+    fseek(f, 0, 2)
+    let size: i64 = ftell(f)
+    fseek(f, 0, 0)
+    let src: ptr<u8> = calloc(size + 2, 1) as ptr<u8>
+    let len: i32 = fread(src as ptr<void>, 1, size, f) as i32
+    fclose(f)
+
+    let at: i32 = find_word(src, 0, len, "fill")
+    if at < 0 or find_word(src, 0, len, "shader") < 0 {
+        printf("mural visual: %s has no `shader fill`\n", proc_argv(1))
+        return 1
+    }
+    let n0: i32 = skip_space(src, at + 4, len)
+    let mut n1: i32 = n0
+    while n1 < len and is_word(src[n1] as i32) {
+        n1 = n1 + 1
+    }
+    let lower: ptr<u8> = calloc(80, 1) as ptr<u8>
+    let upper: ptr<u8> = calloc(80, 1) as ptr<u8>
+    for k in 0 to (n1 - n0) {
+        if k < 78 {
+            lower[k] = src[n0 + k]
+            upper[k] = src[n0 + k]
+        }
+    }
+    if upper[0] >= 97 and upper[0] <= 122 {
+        upper[0] = upper[0] - 32
+    }
+
+    let mut ps: Params = Params {
+        names: calloc((MAX_PARAMS * 64) as i64, 1) as ptr<u8>,
+        kind: calloc(MAX_PARAMS as i64, 4) as ptr<i32>,
+        start: calloc((MAX_PARAMS * 128) as i64, 1) as ptr<u8>,
+        range: calloc((MAX_PARAMS * 64) as i64, 1) as ptr<u8>,
+        n: 0
+    }
+    collect(src, len, &ps)
+
+    # ---- the Kahlo visual ----
+    let mut k: Buf = buf_new()
+    puts(&k, "// ")
+    puts(&k, upper as string)
+    put(&k, 10)
+    for i in 0 to ps.n {
+        if ps.kind[i] == 1 {
+            puts(&k, "uniform vec4 ")
+            puts(&k, param_name(&ps, i) as string)
+            puts(&k, " = ")
+            hex_color(&k, &ps.start[i * 128])
+            puts(&k, ";\n")
+        } else {
+            puts(&k, "uniform float ")
+            puts(&k, param_name(&ps, i) as string)
+            puts(&k, " = ")
+            puts(&k, (&ps.start[i * 128]) as string)
+            puts(&k, ";")
+            if ps.range[i * 64] != 0 {
+                puts(&k, "      // ")
+                puts(&k, (&ps.range[i * 64]) as string)
+            }
+            put(&k, 10)
+        }
+    }
+    put(&k, 10)
+    prelude(&k, src, len)
+    body(&k, src, len, KAHLO, &ps)
+
+    # ---- the YUI shader ----
+    let mut y: Buf = buf_new()
+    puts(&y, "#version 450\n\nlayout(set = 0, binding = 0) uniform Parameters\n{\n")
+    for i in 0 to ps.n {
+        if ps.kind[i] == 1 {
+            puts(&y, "    vec4 ")
+            puts(&y, param_name(&ps, i) as string)
+            puts(&y, ";\n")
+        }
+    }
+    puts(&y, "    vec4 resolution;\n")
+    for i in 0 to ps.n {
+        if ps.kind[i] == 0 {
+            puts(&y, "    float ")
+            puts(&y, param_name(&ps, i) as string)
+            puts(&y, ";\n")
+        }
+    }
+    puts(&y, "    float time;\n} params;\n\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 color;\n\n")
+    prelude(&y, src, len)
+    body(&y, src, len, YUI, &ps)
+
+    let mut block: Buf = buf_new()
+    puts(&block, "shader ")
+    puts(&block, upper as string)
+    puts(&block, " {\n    fragment: \"")
+    puts(&block, lower as string)
+    puts(&block, ".frag\";\n")
+    for i in 0 to ps.n {
+        puts(&block, "    property ")
+        puts(&block, param_name(&ps, i) as string)
+        if ps.kind[i] == 1 {
+            puts(&block, ": color = ")
+            hex_color(&block, &ps.start[i * 128])
+        } else {
+            puts(&block, ": number = ")
+            puts(&block, (&ps.start[i * 128]) as string)
+        }
+        puts(&block, ";\n")
+    }
+    puts(&block, "}\n")
+
+    let path: ptr<u8> = calloc(1024, 1) as ptr<u8>
+    mkdir(proc_argv(2), 493)
+    snprintf(path, 1024, "%s/kahlo", proc_argv(2))
+    mkdir(path as string, 493)
+    snprintf(path, 1024, "%s/yui", proc_argv(2))
+    mkdir(path as string, 493)
+    snprintf(path, 1024, "%s/kahlo/%s.frag", proc_argv(2), upper as string)
+    let ok1: bool = write_file(path, &k)
+    snprintf(path, 1024, "%s/yui/%s.frag", proc_argv(2), lower as string)
+    let ok2: bool = write_file(path, &y)
+    snprintf(path, 1024, "%s/yui/%s.yui", proc_argv(2), lower as string)
+    let ok3: bool = write_file(path, &block)
+    if not (ok1 and ok2 and ok3) {
+        printf("mural visual: cannot write to %s\n", proc_argv(2))
+        return 1
+    }
+    printf("%s: %d inputs\n", upper as string, ps.n)
+    return 0
+}
