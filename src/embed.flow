@@ -120,7 +120,7 @@ function mural_param_get(e: ptr<Embedded>, i: i32) -> f64 {
 }
 
 # Sets a control by name. Returns 0 when the sketch has not asked for that name yet, which is the
-# case before its first frame. Set it again after that frame.
+# case before its first frame. The value is kept and takes hold when the sketch asks for it.
 @flow_api
 function mural_param_set(e: ptr<Embedded>, name: string, value: f64) -> i32 {
     if param_set(&e.s, name, value) {

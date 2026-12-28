@@ -55,6 +55,9 @@ export struct Sketch {
     param_min: ptr<f64>,
     param_max: ptr<f64>,
     param_start: ptr<f64>,
+    wait_count: i32,
+    wait_names: ptr<u8>,
+    wait_value: ptr<f64>,
     spectrum: ptr<f64>,
     wave: ptr<f64>,
     loudness: f64,
@@ -96,6 +99,9 @@ export function sketch_new(w: i32, h: i32, scale: f64) -> Sketch {
         param_min: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
         param_max: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
         param_start: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
+        wait_count: 0,
+        wait_names: calloc((PARAM_MAX * PARAM_NAME) as i64, 1) as ptr<u8>,
+        wait_value: calloc(PARAM_MAX as i64, 8) as ptr<f64>,
         spectrum: calloc(SPECTRUM_BINS as i64, 8) as ptr<f64>,
         wave: calloc(WAVE_SAMPLES as i64, 8) as ptr<f64>,
         loudness: 0.0,
@@ -119,6 +125,8 @@ export function sketch_free(s: ptr<Sketch>) -> void {
     canvas_free(&s.c)
     free(s.keys as ptr<void>)
     free(s.param_names as ptr<void>)
+    free(s.wait_names as ptr<void>)
+    free(s.wait_value as ptr<void>)
     free(s.param_value as ptr<void>)
     free(s.param_min as ptr<void>)
     free(s.param_max as ptr<void>)
@@ -177,6 +185,39 @@ function param_find(s: ptr<Sketch>, name: string) -> i32 {
 
 # A named control with a start value and a range. The first call adds it and later calls read
 # it. A window shows it as a slider, and a host such as Kahlo or a YUI file can set it by name.
+function clamp_to(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+function wait_find(s: ptr<Sketch>, name: string) -> i32 {
+    for i in 0 to s.wait_count {
+        if strcmp((&s.wait_names[i * PARAM_NAME]) as string, name) == 0 {
+            return i
+        }
+    }
+    return -1
+}
+
+# Keeps a value for a name the sketch has not asked for yet.
+function wait_keep(s: ptr<Sketch>, name: string, value: f64) -> void {
+    let mut i: i32 = wait_find(s, name)
+    if i < 0 {
+        if s.wait_count >= PARAM_MAX {
+            return
+        }
+        i = s.wait_count
+        strncpy(&s.wait_names[i * PARAM_NAME], name, (PARAM_NAME - 1) as i64)
+        s.wait_count = s.wait_count + 1
+    }
+    s.wait_value[i] = value
+}
+
 export function param(s: ptr<Sketch>, name: string, start: f64, lo: f64, hi: f64) -> f64 {
     let mut i: i32 = param_find(s, name)
     if i < 0 {
@@ -190,6 +231,11 @@ export function param(s: ptr<Sketch>, name: string, start: f64, lo: f64, hi: f64
         s.param_min[i] = lo
         s.param_max[i] = hi
         s.param_count = s.param_count + 1
+        # A value that was set before the sketch asked for this name takes hold now.
+        let w: i32 = wait_find(s, name)
+        if w >= 0 {
+            s.param_value[i] = clamp_to(s.wait_value[w], lo, hi)
+        }
     }
     return s.param_value[i]
 }
@@ -198,16 +244,10 @@ export function param(s: ptr<Sketch>, name: string, start: f64, lo: f64, hi: f64
 export function param_set(s: ptr<Sketch>, name: string, value: f64) -> bool {
     let i: i32 = param_find(s, name)
     if i < 0 {
+        wait_keep(s, name, value)
         return false
     }
-    let mut v: f64 = value
-    if v < s.param_min[i] {
-        v = s.param_min[i]
-    }
-    if v > s.param_max[i] {
-        v = s.param_max[i]
-    }
-    s.param_value[i] = v
+    s.param_value[i] = clamp_to(value, s.param_min[i], s.param_max[i])
     return true
 }
 

@@ -191,6 +191,18 @@ test "a named value starts where it is told and stays in range" {
     sketch_free(&s)
 }
 
+test "a value set before the sketch asks for it is kept" {
+    let mut s: Sketch = sketch_new(100, 100, 1.0)
+    expect not s.param_set("Level", 0.25)
+    expect not s.param_set("Level", 0.75)
+    expect not s.param_set("Far", 50.0)
+    # The last value set takes hold, and one out of range stops at the end.
+    expect s.param("Level", 0.5, 0.0, 1.0) == 0.75
+    expect s.param("Far", 1.0, 0.0, 4.0) == 4.0
+    expect s.param("Other", 0.5, 0.0, 1.0) == 0.5
+    sketch_free(&s)
+}
+
 test "a knob follows an upward drag and stops at its top" {
     let mut s: Sketch = sketch_new(200, 200, 1.0)
     let mut v: f64 = 0.25
