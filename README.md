@@ -4,8 +4,6 @@ A graphics library for Flow. It draws shapes, text, gradients and effects, anima
 gives a sketch controls. A sketch runs in a window, records to frames with no window, loads into a
 YUI interface as a component, and its shaders become Kahlo visuals.
 
-The name is a working name.
-
 ## A sketch
 
 ```flow
@@ -49,12 +47,8 @@ bin/mural shot examples/rings.flow out.ppm   one frame, no window
 bin/mural record examples/rings.flow --frames 60 --out frames
 ```
 
-It needs the `flow` command on the PATH. In another project, add this to `flow.toml`:
-
-```
-[paths]
-mural = "path/to/mural/src"
-```
+It needs the `flow` command on the PATH. `bin/mural init my_sketches` starts a project in a new
+folder: a `flow.toml` that names the library, and a first sketch.
 
 ## In a YUI interface
 
@@ -98,8 +92,9 @@ bin/mural pack my.shaders "My shaders" out shaders/*.flow
 ends in `# param` becomes an input with a slider or a color well. The same file runs under
 `flow shader`.
 
-Kahlo does not run Flow sketches on its canvas today. That needs a new fill type in Kahlo that
-hosts the library from `mural embed`.
+Kahlo can also run a whole sketch as a fill. That is on the branch `flow-sketch-fill` of Kahlo:
+`install_sketch` takes a Flow file or a library from `mural embed`, and `add_visual` with `sketch`
+puts it on a layer. Each named value of the sketch is an input that variables and controls move.
 
 ## What is in it
 
@@ -182,4 +177,4 @@ The last two skip what is not installed.
 
 ## Licence
 
-MIT. Barlow is under the SIL Open Font License, in `fonts/OFL-Barlow.txt`.
+MIT, in `LICENSE`. Barlow is under the SIL Open Font License, in `fonts/OFL-Barlow.txt`.
