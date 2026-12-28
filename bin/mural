@@ -1,0 +1,78 @@
+#!/bin/sh
+# mural: runs, records and packages sketches. It is a thin layer over the `flow` command.
+#
+#   mural run sketch.flow                  open the sketch in a window
+#   mural watch sketch.flow                the same, and edits show while it runs
+#   mural record sketch.flow [flow record options]
+#   mural shot sketch.flow out.ppm [frame] save one frame, the 30th if none is named
+#   mural embed sketch.flow out.dylib      build a library a host program can load (native/mural.h)
+#   mural visual in.fsl out_folder         turn a shader into a Kahlo visual and a YUI shader
+set -e
+here=$(cd -P "$(dirname "$0")/.." && pwd)
+flow_bin=$(command -v flow || true)
+[ -n "$flow_bin" ] || { echo "mural: the flow command is not on the PATH" >&2; exit 1; }
+src=$flow_bin
+while [ -h "$src" ]; do
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    case $src in /*) ;; *) src=$dir/$src ;; esac
+done
+flow_root=${FLOW_ROOT:-$(cd -P "$(dirname "$src")" && pwd)}
+
+cmd=$1
+[ $# -gt 0 ] && shift
+case $cmd in
+run)
+    exec flow gfx "$@" ;;
+watch)
+    exec flow jit --hot-reload "$@" ;;
+record)
+    exec flow record "$@" ;;
+shot)
+    sketch=$1; out=$2; n=${3:-30}
+    [ -n "$sketch" ] && [ -n "$out" ] || { echo "usage: mural shot sketch.flow out.ppm [frame]" >&2; exit 2; }
+    tmp=$(mktemp -d)
+    flow record "$sketch" --frames "$n" --skip $((n - 1)) --out "$tmp" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; rm -rf "$tmp"; exit 1; }
+    mv "$tmp"/frame_*.ppm "$out"
+    rm -rf "$tmp" ;;
+embed)
+    sketch=$1; out=$2
+    [ -n "$sketch" ] && [ -n "$out" ] || { echo "usage: mural embed sketch.flow out.dylib" >&2; exit 2; }
+    sdir=$(cd -P "$(dirname "$sketch")" && pwd)
+    name=$(basename "$sketch" .flow)
+    wrap=$sdir/.mural_embed_$name.flow
+    csrc=$(mktemp -t mural_embed).c
+    cat >"$wrap" <<WRAP
+import "$name.flow"
+import mural.embed { Embedded, mural_begin }
+import mural.sketch { Sketch }
+
+@flow_api
+function mural_frame(e: ptr<Embedded>, time: f64) -> ptr<u8> {
+    let s: ptr<Sketch> = mural_begin(e, time)
+    draw(s)
+    return e.s.c.s.px
+}
+WRAP
+    status=0
+    (cd "$flow_root" && ./flow tool compiler/scripts/flowc_emit.flow --library --export mural_frame "$wrap" "$csrc") || status=$?
+    rm -f "$wrap"
+    [ $status -eq 0 ] || { echo "mural: could not compile $sketch" >&2; exit 1; }
+    # The sketch may also hold a `main` that opens a window. A host never calls it, so the window
+    # functions it names get empty stand-ins and the library loads with nothing else present.
+    obj=$csrc.o
+    stub=$csrc.stub.c
+    cc -O2 -w -fPIC -c -o "$obj" "$csrc"
+    nm -u "$obj" | sed -n 's/.*[ _]\(flow_gfx_[A-Za-z0-9_]*\)$/long \1(void) { return 0; }/p' | sort -u >"$stub"
+    case $(uname) in
+        Darwin) cc -O2 -w -dynamiclib -o "$out" "$obj" "$stub" ;;
+        *) cc -O2 -w -shared -fPIC -o "$out" "$obj" "$stub" -lm ;;
+    esac
+    rm -f "$obj" "$stub"
+    rm -f "$csrc" ;;
+visual)
+    exec flow run "$here/tools/visual.flow" -- "$@" ;;
+*)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2 ;;
+esac
