@@ -90,8 +90,10 @@ int main(int argc, char** argv)
         const char* first_name = name(m, 0);
         check(first_name && first_name[0], "a control has a name");
         double before = get(m, 0);
-        check(set(m, first_name, before * 0.5 + 0.01) == 1, "a control can be set by name");
-        check(get(m, 0) != before, "the new value is kept");
+        double wanted = before * 0.5 + 0.01;
+        check(set(m, first_name, wanted) == 1, "a control can be set by name");
+        double kept = get(m, 0);
+        check(kept > wanted - 1e-9 && kept < wanted + 1e-9, "the value that was set is the value that is kept");
         check(set(m, "no such control", 1.0) == 0, "an unknown name is refused");
     }
 
