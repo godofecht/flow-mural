@@ -42,6 +42,9 @@ const KAHLO: i32 = 0
 const YUI: i32 = 1
 const MAX_PARAMS: i32 = 32
 
+# How many faults the translation met. With any, nothing is written.
+let mut errors: i32 = 0
+
 struct Buf {
     p: ptr<u8>,
     n: i32,
@@ -231,6 +234,16 @@ function fn_args(out: ptr<Buf>, src: ptr<u8>, a: i32, e: i32, target: i32, ps: p
             t1 = t1 - 1
         }
         if n1 > n0 {
+            if is_param(ps, src, n0, n1) {
+                let word: ptr<u8> = calloc(64, 1) as ptr<u8>
+                for j in 0 to (n1 - n0) {
+                    if j < 62 {
+                        word[j] = src[n0 + j]
+                    }
+                }
+                printf("mural visual: a function takes `%s`, which is also the name of an input. Use another name.\n", word as string)
+                errors = errors + 1
+            }
             if not first {
                 puts(out, ", ")
             }
@@ -533,6 +546,62 @@ function body(out: ptr<Buf>, src: ptr<u8>, len: i32, target: i32, ps: ptr<Params
     }
 }
 
+# Words that Metal, GLSL or the hosts keep for themselves. A shader that uses one as a name
+# compiles here and then draws nothing in the host, which reports no error.
+const RESERVED: string = " thread kernel vertex fragment sampler texture device constant input output half short char class struct union namespace template this new delete public private static register signed unsigned long double auto goto switch case default typedef volatile inline extern sizeof main filter common partition active asm enum fixed lowp mediump highp precision attribute varying uniform buffer shared coherent patch sample subroutine flat smooth centroid invariant discard layout out inout void int float uint mat2 mat3 mat4 params fsl_color "
+
+# Prints each use of a reserved word as a name and returns how many there are.
+function reserved_names(file: string, src: ptr<u8>, len: i32) -> i32 {
+    let list: ptr<u8> = RESERVED as ptr<u8>
+    let list_len: i32 = strlen(RESERVED) as i32
+    let mut found: i32 = 0
+    let mut line: i32 = 1
+    let mut i: i32 = 0
+    while i < len {
+        let c: i32 = src[i] as i32
+        if c == 10 {
+            line = line + 1
+            i = i + 1
+        } elif c == 35 {
+            while i < len and src[i] != 10 {
+                i = i + 1
+            }
+        } elif is_word(c) {
+            let a: i32 = i
+            while i < len and is_word(src[i] as i32) {
+                i = i + 1
+            }
+            let member: bool = a > 0 and src[a - 1] == 46
+            let mut k: i32 = 0
+            while k + (i - a) + 1 < list_len and not member {
+                if list[k] == 32 and list[k + (i - a) + 1] == 32 {
+                    let mut same: bool = true
+                    for j in 0 to (i - a) {
+                        if list[k + 1 + j] != src[a + j] {
+                            same = false
+                        }
+                    }
+                    if same {
+                        let word: ptr<u8> = calloc(64, 1) as ptr<u8>
+                        for j in 0 to (i - a) {
+                            if j < 62 {
+                                word[j] = src[a + j]
+                            }
+                        }
+                        printf("%s:%d: `%s` is a reserved word in a shader. Use another name.\n", file, line, word as string)
+                        found = found + 1
+                        k = list_len
+                    }
+                }
+                k = k + 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    return found
+}
+
 function write_file(path: ptr<u8>, b: ptr<Buf>) -> bool {
     let f: ptr<void> = fopen(path as string, "wb")
     if f == null {
@@ -560,6 +629,9 @@ function main() -> i32 {
     let len: i32 = fread(src as ptr<void>, 1, size, f) as i32
     fclose(f)
 
+    if reserved_names(proc_argv(1), src, len) > 0 {
+        return 1
+    }
     let at: i32 = find_word(src, 0, len, "fill")
     if at < 0 or find_word(src, 0, len, "shader") < 0 {
         printf("mural visual: %s has no `shader fill`\n", proc_argv(1))
@@ -662,6 +734,9 @@ function main() -> i32 {
     }
     puts(&block, "}\n")
 
+    if errors > 0 {
+        return 1
+    }
     let path: ptr<u8> = calloc(1024, 1) as ptr<u8>
     mkdir(proc_argv(2), 493)
     snprintf(path, 1024, "%s/kahlo", proc_argv(2))

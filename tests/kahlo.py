@@ -1,6 +1,6 @@
 """Puts a generated visual into Kahlo with no window and checks what Kahlo draws.
 
-Usage: python3 tests/kahlo.py <folder made by `mural visual`> [out.png]
+Usage: python3 tests/kahlo.py <folder made by `mural visual` or `mural pack`> [folder/for/pictures/x.png]
 
 Needs Kahlo at /Applications/Kahlo.app (or FIDGET_APP_BINARY) and its test helper in
 ~/fidget-mopper/tests (or KAHLO_TESTS). Without them the check says so and passes.
@@ -32,7 +32,7 @@ def check(ok, what):
 with tempfile.TemporaryDirectory() as work:
     editor = Editor(work)
     try:
-        for source in sorted((folder / 'kahlo').glob('*.frag')):
+        for source in sorted([*(folder / 'kahlo').glob('*.frag'), *(folder / 'visuals').glob('*.frag')]):
             code = source.read_text()
             frame = editor.make('frame', 0, 0, 320, 200, fill='#101010')
             box = editor.make('rectangle', 0, 0, 320, 200, parent=frame, fill='#000000')
@@ -47,7 +47,14 @@ with tempfile.TemporaryDirectory() as work:
             tones = {tuple(p[:3]) for row in rows[::8] for p in row[::8]}
             check(len(tones) > 8, f'{source.name} draws a picture with many colors, got {len(tones)}')
             if len(sys.argv) > 2:
-                shutil.copy(image, sys.argv[2])
+                shutil.copy(image, Path(sys.argv[2]).with_name(source.stem + '.png'))
+        if (folder / 'pack.json').is_file():
+            # The folder is a pack: Kahlo takes it in and lists its visuals by name.
+            answer = editor.send('install_pack', path=str(folder))
+            check(answer.get('ok'), f'Kahlo installs the pack: {answer.get("error")}')
+            listed = str(editor.do('visuals'))
+            for source in sorted((folder / 'visuals').glob('*.frag')):
+                check(source.stem in listed, f'{source.stem} is listed after the install')
     finally:
         editor.close()
 

@@ -1,4 +1,4 @@
-# Bands of light that drift and fold. Runs as it is under `flow shader shaders/aurora.flow`,
+# Bands of light that drift and fold. Runs as it is under `flow shader shaders/skyglow.flow`,
 # and `mural visual` turns it into a Kahlo visual and a YUI shader with four inputs.
 
 fn band(p: vec2, t: f32, lift: f32) -> f32 {
@@ -7,7 +7,7 @@ fn band(p: vec2, t: f32, lift: f32) -> f32 {
     return smoothstep(0.32, 0.0, abs(y)) * (0.4 + 0.6 * wave)
 }
 
-shader fill aurora {
+shader fill skyglow {
     let speed: f32 = 0.6                              # param 0 to 3
     let bands: f32 = 3.0                              # param 1 to 6
     let glow: f32 = 1.2                               # param 0 to 3

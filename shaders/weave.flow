@@ -1,0 +1,32 @@
+# Two sets of threads that cross over and under. Run it with `flow shader shaders/weave.flow`.
+
+fn strand(x: f32, size: f32) -> f32 {
+    let d: f32 = abs(fract(x) - 0.5)
+    return smoothstep(size * 0.5, size * 0.5 - 0.06, d)
+}
+
+shader fill weave {
+    let count: f32 = 8.0                               # param 2 to 30
+    let thick: f32 = 0.6                               # param 0.2 to 0.9
+    let drift: f32 = 0.2                               # param 0 to 2
+    let warp: vec4 = vec4(0.93, 0.36, 0.30, 1.0)       # param color
+    let weft: vec4 = vec4(0.98, 0.84, 0.52, 1.0)       # param color
+    let aspect: f32 = resolution.x / resolution.y
+    let p: vec2 = vec2(uv.x * aspect, uv.y) * count + vec2(time * drift, 0.0)
+    let cell: vec2 = floor(p)
+    let over: f32 = mod(cell.x + cell.y, 2.0)
+    let v: f32 = strand(p.x, thick)
+    let h: f32 = strand(p.y, thick)
+    # A thread is lit in its middle and dark where it dips under the other.
+    let v_shade: f32 = 0.55 + 0.45 * cos((fract(p.y) - 0.5 + over * 0.5) * 6.28318)
+    let h_shade: f32 = 0.55 + 0.45 * cos((fract(p.x) - 0.5 + (1.0 - over) * 0.5) * 6.28318)
+    var col: vec3 = vec3(0.05, 0.05, 0.07)
+    if over > 0.5 {
+        col = mix(col, weft.rgb * h_shade, h)
+        col = mix(col, warp.rgb * v_shade, v)
+    } else {
+        col = mix(col, warp.rgb * v_shade, v)
+        col = mix(col, weft.rgb * h_shade, h)
+    }
+    color = vec4(col, 1.0)
+}

@@ -6,7 +6,8 @@
 #   mural record sketch.flow [flow record options]
 #   mural shot sketch.flow out.ppm [frame] save one frame, the 30th if none is named
 #   mural embed sketch.flow out.dylib      build a library a host program can load (native/mural.h)
-#   mural visual in.fsl out_folder         turn a shader into a Kahlo visual and a YUI shader
+#   mural visual shader.flow out_folder    turn a Flow shader into a Kahlo visual and a YUI shader
+#   mural pack id "Name" out_folder shader.flow...   make a Kahlo pack of visuals
 set -e
 here=$(cd -P "$(dirname "$0")/.." && pwd)
 flow_bin=$(command -v flow || true)
@@ -72,7 +73,24 @@ WRAP
     rm -f "$csrc" ;;
 visual)
     exec flow run "$here/tools/visual.flow" -- "$@" ;;
+pack)
+    id=$1; name=$2; out=$3
+    [ -n "$id" ] && [ -n "$name" ] && [ -n "$out" ] && [ $# -ge 4 ] || { echo 'usage: mural pack id "Name" out_folder shader.flow...' >&2; exit 2; }
+    case $id in kahlo.*) echo "mural: ids that begin with kahlo. belong to Kahlo" >&2; exit 2 ;; esac
+    shift 3
+    work=$(mktemp -d)
+    mkdir -p "$out/visuals"
+    names=
+    for shader in "$@"; do
+        flow run "$here/tools/visual.flow" -- "$shader" "$work" >"$work/log" 2>&1 || { cat "$work/log" >&2; rm -rf "$work"; exit 1; }
+        names="$names $(grep ' inputs$' "$work/log" | tail -1 | cut -d: -f1)"
+    done
+    cp "$work"/kahlo/*.frag "$out/visuals/"
+    rm -rf "$work"
+    about="Fills written as Flow shaders:$(echo "$names" | sed 's/ /, /g; s/^,//')."
+    printf '{\n "id": "%s",\n "version": "1.0.0",\n "by": "mural",\n "needs": [],\n "name": "%s",\n "category": "Visuals",\n "about": "%s",\n "components": []\n}\n' "$id" "$name" "$about" > "$out/pack.json"
+    echo "$out:$names" ;;
 *)
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
     exit 2 ;;
 esac
