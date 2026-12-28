@@ -1,0 +1,67 @@
+# A small mixer: faders, tabs, a choice, a stepper, a checkbox, a number box and a progress bar,
+# on cards that cast shadows. The star lights up when the pointer is in it.
+# Window:  flow gfx examples/mixer.flow
+import mural.sketch { Sketch }
+import mural.window { run }
+import mural.canvas { Canvas, background, fill, fill_a, no_stroke }
+import mural.shapes { round_rect, star }
+import mural.text { text, text_size, text_font }
+import mural.font { FONT_BOLD }
+import mural.layer { layer_begin, layer_end_shadow }
+import mural.hit { hit }
+import mural.controls { checkbox, choice, tabs, stepper, fader, number_box, progress }
+
+let mut page: i32 = 0
+let mut shape: i32 = 1
+let mut voices: i32 = 4
+let mut looped: bool = true
+let mut rate: f64 = 120.0
+let mut levels: array<f64, 4> = [0.8, 0.55, 0.7, 0.35]
+
+function card(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64) -> void {
+    c.layer_begin()
+    c.no_stroke()
+    c.fill(0x1b2030)
+    c.round_rect(x, y, w, h, 12.0)
+    c.layer_end_shadow(0.0, 8.0, 14.0, 0x000000, 0.55)
+}
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.background(0x10131a)
+    card(c, 20.0, 20.0, 290.0, 320.0)
+    card(c, 330.0, 20.0, 290.0, 320.0)
+
+    c.no_stroke()
+    c.fill(0xf2f2f2)
+    c.text_font(FONT_BOLD)
+    c.text_size(16.0)
+    c.text("Mixer", 40.0, 52.0)
+    s.fader("Kick", &levels[0], 0.0, 1.0, 0.8, 70.0, 80.0, 200.0)
+    s.fader("Bass", &levels[1], 0.0, 1.0, 0.8, 135.0, 80.0, 200.0)
+    s.fader("Keys", &levels[2], 0.0, 1.0, 0.8, 200.0, 80.0, 200.0)
+    s.fader("Air", &levels[3], 0.0, 1.0, 0.8, 265.0, 80.0, 200.0)
+
+    s.tabs("Voice|Motion", &page, 350.0, 36.0, 250.0)
+    if page == 0 {
+        s.choice("Sine|Saw|Square", &shape, 350.0, 84.0, 250.0)
+        s.stepper("Voices", &voices, 1, 8, 350.0, 130.0)
+        s.checkbox("Loop", &looped, 480.0, 146.0)
+    } else {
+        s.number_box("Rate", &rate, 20.0, 300.0, 120.0, 350.0, 84.0, 110.0)
+        s.checkbox("Loop", &looped, 480.0, 100.0)
+    }
+    s.progress((levels[0] + levels[1] + levels[2] + levels[3]) / 4.0, 350.0, 200.0, 250.0)
+
+    c.no_stroke()
+    c.fill_a(0xf2f2f2, 0.25)
+    c.star(475.0, 275.0, 18.0, 42.0, 5, -1.5707963267948966)
+    if c.hit(s.mouse_x, s.mouse_y) {
+        c.fill(0xffc857)
+        c.star(475.0, 275.0, 18.0, 42.0, 5, -1.5707963267948966)
+    }
+}
+
+function main() -> i32 {
+    return run(640, 360, "mixer", draw)
+}

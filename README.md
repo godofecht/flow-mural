@@ -50,6 +50,9 @@ bin/mural record examples/rings.flow --frames 60 --out frames
 It needs the `flow` command on the PATH. `bin/mural init my_sketches` starts a project in a new
 folder: a `flow.toml` that names the library, and a first sketch.
 
+`examples/` holds eight sketches. `controls.flow` and `mixer.flow` show every control, `effects.flow`
+the post effects, and `listen.flow` draws the sound a host sends.
+
 ## In a YUI interface
 
 `bin/mural embed sketch.flow sketch.dylib` builds a library. `native/yup/mural_yup.h` loads it and
