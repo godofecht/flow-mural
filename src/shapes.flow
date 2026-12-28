@@ -1,0 +1,148 @@
+# @module mural.shapes
+# Shapes and free paths on a Canvas. A shape is drawn at once with the current fill and stroke.
+# A free path starts with `begin_path`, takes points and curves, and is drawn by `end_path`.
+
+import .canvas { Canvas, draw_path, canvas_sync }
+import .path { Path, path_clear, path_move, path_line, path_quad, path_cubic, path_arc, path_close, path_rect, path_ellipse, path_round_rect }
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+}
+
+export function begin_path(c: ptr<Canvas>) -> void {
+    path_clear(&c.path)
+    canvas_sync(c)
+}
+
+export function move_to(c: ptr<Canvas>, x: f64, y: f64) -> void {
+    path_move(&c.path, x, y)
+}
+
+export function line_to(c: ptr<Canvas>, x: f64, y: f64) -> void {
+    path_line(&c.path, x, y)
+}
+
+export function quad_to(c: ptr<Canvas>, cx: f64, cy: f64, x: f64, y: f64) -> void {
+    path_quad(&c.path, cx, cy, x, y)
+}
+
+export function cubic_to(c: ptr<Canvas>, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) -> void {
+    path_cubic(&c.path, ax, ay, bx, by, x, y)
+}
+
+# Adds an arc of a circle to the path, joined to the last point by a line.
+export function arc_to(c: ptr<Canvas>, cx: f64, cy: f64, r: f64, a0: f64, a1: f64) -> void {
+    path_arc(&c.path, cx, cy, r, r, a0, a1)
+}
+
+export function close_path(c: ptr<Canvas>) -> void {
+    path_close(&c.path)
+}
+
+# Draws the path with the current fill and stroke. The path stays, so it can be drawn again.
+export function end_path(c: ptr<Canvas>) -> void {
+    draw_path(c, &c.path)
+}
+
+# ---- shapes ---------------------------------------------------------------------------------------
+
+export function rect(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64) -> void {
+    begin_path(c)
+    path_rect(&c.path, x, y, w, h)
+    draw_path(c, &c.path)
+}
+
+# A rectangle with the same radius r at every corner.
+export function round_rect(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64, r: f64) -> void {
+    begin_path(c)
+    path_round_rect(&c.path, x, y, w, h, r, r, r, r)
+    draw_path(c, &c.path)
+}
+
+# A rectangle with a radius for each corner: top left, top right, bottom right, bottom left.
+export function round_rect4(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64) -> void {
+    begin_path(c)
+    path_round_rect(&c.path, x, y, w, h, tl, tr, br, bl)
+    draw_path(c, &c.path)
+}
+
+export function circle(c: ptr<Canvas>, cx: f64, cy: f64, r: f64) -> void {
+    begin_path(c)
+    path_ellipse(&c.path, cx, cy, r, r)
+    draw_path(c, &c.path)
+}
+
+export function ellipse(c: ptr<Canvas>, cx: f64, cy: f64, rx: f64, ry: f64) -> void {
+    begin_path(c)
+    path_ellipse(&c.path, cx, cy, rx, ry)
+    draw_path(c, &c.path)
+}
+
+# A straight line. It shows only when a stroke is set.
+export function line(c: ptr<Canvas>, x0: f64, y0: f64, x1: f64, y1: f64) -> void {
+    begin_path(c)
+    path_move(&c.path, x0, y0)
+    path_line(&c.path, x1, y1)
+    draw_path(c, &c.path)
+}
+
+export function triangle(c: ptr<Canvas>, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> void {
+    begin_path(c)
+    path_move(&c.path, x0, y0)
+    path_line(&c.path, x1, y1)
+    path_line(&c.path, x2, y2)
+    path_close(&c.path)
+    draw_path(c, &c.path)
+}
+
+# An open arc of a circle from angle a0 to angle a1.
+export function arc(c: ptr<Canvas>, cx: f64, cy: f64, r: f64, a0: f64, a1: f64) -> void {
+    begin_path(c)
+    path_arc(&c.path, cx, cy, r, r, a0, a1)
+    draw_path(c, &c.path)
+}
+
+# A slice of a disc from angle a0 to angle a1, closed through the centre.
+export function pie(c: ptr<Canvas>, cx: f64, cy: f64, r: f64, a0: f64, a1: f64) -> void {
+    begin_path(c)
+    path_move(&c.path, cx, cy)
+    path_arc(&c.path, cx, cy, r, r, a0, a1)
+    path_close(&c.path)
+    draw_path(c, &c.path)
+}
+
+# A band between radius r0 and radius r1, from angle a0 to angle a1.
+export function ring(c: ptr<Canvas>, cx: f64, cy: f64, r0: f64, r1: f64, a0: f64, a1: f64) -> void {
+    begin_path(c)
+    path_arc(&c.path, cx, cy, r1, r1, a0, a1)
+    path_arc(&c.path, cx, cy, r0, r0, a1, a0)
+    path_close(&c.path)
+    draw_path(c, &c.path)
+}
+
+# A regular polygon with `sides` corners on a circle of radius r. `turn` rotates it.
+export function polygon(c: ptr<Canvas>, cx: f64, cy: f64, r: f64, sides: i32, turn: f64) -> void {
+    begin_path(c)
+    for i in 0 to sides {
+        let a: f64 = turn + 6.283185307179586 * (i as f64) / (sides as f64)
+        path_line(&c.path, cx + r * cos(a), cy + r * sin(a))
+    }
+    path_close(&c.path)
+    draw_path(c, &c.path)
+}
+
+# A star with `points` tips at radius r1 and inner corners at radius r0.
+export function star(c: ptr<Canvas>, cx: f64, cy: f64, r0: f64, r1: f64, points: i32, turn: f64) -> void {
+    begin_path(c)
+    for i in 0 to (points * 2) {
+        let a: f64 = turn + 3.141592653589793 * (i as f64) / (points as f64)
+        let mut r: f64 = r1
+        if i % 2 == 1 {
+            r = r0
+        }
+        path_line(&c.path, cx + r * cos(a), cy + r * sin(a))
+    }
+    path_close(&c.path)
+    draw_path(c, &c.path)
+}

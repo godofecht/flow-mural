@@ -1,0 +1,196 @@
+# @module mural.paint
+# What a shape is filled with: one colour, or a gradient. A gradient is linear, radial or conic,
+# holds up to 16 stops and is sampled through a table of 256 colours. A Paint also keeps the
+# transform that was current when it was set, so a gradient stays fixed to the drawing while the
+# shape moves through it.
+
+extern {
+    function sqrt(x: f64) -> f64
+    function floor(x: f64) -> f64
+    function atan2(y: f64, x: f64) -> f64
+}
+
+export const PAINT_SOLID: i32 = 0
+export const PAINT_LINEAR: i32 = 1
+export const PAINT_RADIAL: i32 = 2
+export const PAINT_CONIC: i32 = 3
+
+export const SPREAD_PAD: i32 = 0
+export const SPREAD_REPEAT: i32 = 1
+export const SPREAD_REFLECT: i32 = 2
+
+export const GRAD_MAX_STOPS: i32 = 16
+export const GRAD_LUT: i32 = 256
+
+export struct Gradient {
+    kind: i32,
+    spread: i32,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    r0: f64,
+    r1: f64,
+    n: i32,
+    stops: ptr<f64>,
+    lut: ptr<f64>,
+    built: bool
+}
+
+export struct Paint {
+    kind: i32,
+    r: f64,
+    g: f64,
+    b: f64,
+    a: f64,
+    grad: ptr<Gradient>,
+    ia: f64,
+    ib: f64,
+    ic: f64,
+    id: f64,
+    ie: f64,
+    ig: f64
+}
+
+export function paint_solid(color: i32, alpha: f64) -> Paint {
+    let r: f64 = (((color >> 16) & 255) as f64) / 255.0
+    let g: f64 = (((color >> 8) & 255) as f64) / 255.0
+    let b: f64 = ((color & 255) as f64) / 255.0
+    return Paint { kind: PAINT_SOLID, r: r, g: g, b: b, a: alpha, grad: null, ia: 1.0, ib: 0.0, ic: 0.0, id: 1.0, ie: 0.0, ig: 0.0 }
+}
+
+# Adds a colour stop at t, from 0 to 1. Stops are kept in the order of t.
+export function stop(g: ptr<Gradient>, t: f64, color: i32, alpha: f64) -> ptr<Gradient> {
+    if g.n >= GRAD_MAX_STOPS {
+        return g
+    }
+    let mut i: i32 = g.n
+    while i > 0 and g.stops[(i - 1) * 5] > t {
+        for k in 0 to 5 {
+            g.stops[i * 5 + k] = g.stops[(i - 1) * 5 + k]
+        }
+        i = i - 1
+    }
+    g.stops[i * 5] = t
+    g.stops[i * 5 + 1] = (((color >> 16) & 255) as f64) / 255.0
+    g.stops[i * 5 + 2] = (((color >> 8) & 255) as f64) / 255.0
+    g.stops[i * 5 + 3] = ((color & 255) as f64) / 255.0
+    g.stops[i * 5 + 4] = alpha
+    g.n = g.n + 1
+    g.built = false
+    return g
+}
+
+function grad_build(g: ptr<Gradient>) -> void {
+    let s: ptr<f64> = g.stops
+    let mut k: i32 = 0
+    for i in 0 to GRAD_LUT {
+        let t: f64 = (i as f64) / ((GRAD_LUT - 1) as f64)
+        while k < g.n - 2 and s[(k + 1) * 5] < t {
+            k = k + 1
+        }
+        let mut o0: i32 = 0
+        let mut o1: i32 = 0
+        let mut u: f64 = 0.0
+        if g.n > 1 {
+            o0 = k * 5
+            o1 = (k + 1) * 5
+            if s[o1] > s[o0] {
+                u = (t - s[o0]) / (s[o1] - s[o0])
+            } elif t >= s[o1] {
+                u = 1.0
+            }
+            if u < 0.0 {
+                u = 0.0
+            }
+            if u > 1.0 {
+                u = 1.0
+            }
+        }
+        # Stops mix premultiplied, so a fade to transparent keeps its hue.
+        let a0: f64 = s[o0 + 4]
+        let a1: f64 = s[o1 + 4]
+        g.lut[i * 4] = s[o0 + 1] * a0 + (s[o1 + 1] * a1 - s[o0 + 1] * a0) * u
+        g.lut[i * 4 + 1] = s[o0 + 2] * a0 + (s[o1 + 2] * a1 - s[o0 + 2] * a0) * u
+        g.lut[i * 4 + 2] = s[o0 + 3] * a0 + (s[o1 + 3] * a1 - s[o0 + 3] * a0) * u
+        g.lut[i * 4 + 3] = a0 + (a1 - a0) * u
+    }
+    g.built = true
+}
+
+function grad_wrap(t: f64, spread: i32) -> f64 {
+    if spread == SPREAD_REPEAT {
+        return t - floor(t)
+    }
+    if spread == SPREAD_REFLECT {
+        let m: f64 = t - 2.0 * floor(t * 0.5)
+        if m > 1.0 {
+            return 2.0 - m
+        }
+        return m
+    }
+    if t < 0.0 {
+        return 0.0
+    }
+    if t > 1.0 {
+        return 1.0
+    }
+    return t
+}
+
+# Writes n premultiplied colours for the pixels of row y that start at column x into out, four
+# numbers from 0 to 1 for each pixel.
+export function paint_span(p: ptr<Paint>, y: i32, x: i32, n: i32, out: ptr<f64>) -> void {
+    if p.kind == PAINT_SOLID or p.grad == null {
+        let r: f64 = p.r * p.a
+        let g: f64 = p.g * p.a
+        let b: f64 = p.b * p.a
+        for i in 0 to n {
+            out[i * 4] = r
+            out[i * 4 + 1] = g
+            out[i * 4 + 2] = b
+            out[i * 4 + 3] = p.a
+        }
+        return
+    }
+    let gr: ptr<Gradient> = p.grad
+    if not gr.built {
+        grad_build(gr)
+    }
+    let px: f64 = (x as f64) + 0.5
+    let py: f64 = (y as f64) + 0.5
+    let mut ux: f64 = p.ia * px + p.ic * py + p.ie
+    let mut uy: f64 = p.ib * px + p.id * py + p.ig
+    let dx: f64 = gr.x1 - gr.x0
+    let dy: f64 = gr.y1 - gr.y0
+    let mut len2: f64 = dx * dx + dy * dy
+    if len2 < 0.000000000001 {
+        len2 = 0.000000000001
+    }
+    let mut span: f64 = gr.r1 - gr.r0
+    if span > -0.000001 and span < 0.000001 {
+        span = 0.000001
+    }
+    let lut: ptr<f64> = gr.lut
+    for i in 0 to n {
+        let mut t: f64 = 0.0
+        if p.kind == PAINT_LINEAR {
+            t = ((ux - gr.x0) * dx + (uy - gr.y0) * dy) / len2
+        } elif p.kind == PAINT_RADIAL {
+            let ex: f64 = ux - gr.x0
+            let ey: f64 = uy - gr.y0
+            t = (sqrt(ex * ex + ey * ey) - gr.r0) / span
+        } else {
+            let ang: f64 = atan2(uy - gr.y0, ux - gr.x0) - gr.r0
+            t = ang / 6.283185307179586
+            t = t - floor(t)
+        }
+        let k: i32 = (grad_wrap(t, gr.spread) * 255.0 + 0.5) as i32
+        out[i * 4] = lut[k * 4] * p.a
+        out[i * 4 + 1] = lut[k * 4 + 1] * p.a
+        out[i * 4 + 2] = lut[k * 4 + 2] * p.a
+        out[i * 4 + 3] = lut[k * 4 + 3] * p.a
+        ux = ux + p.ia
+        uy = uy + p.ib
+    }
+}

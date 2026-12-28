@@ -1,0 +1,241 @@
+# @module mural.raster
+# Turns outlines into coverage. Each edge adds its signed area to an accumulation buffer. A running
+# sum along a row then gives the exact share of every pixel that the shape covers, for any edge
+# angle. The buffer has two spare columns so an edge on the right border stays in bounds.
+#
+# Edges left of the picture still count toward the winding, so they are moved onto column 0. Edges
+# right of the picture are moved onto the last column, where they change nothing that is drawn.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function floor(x: f64) -> f64
+    function ceil(x: f64) -> f64
+}
+
+export const FILL_NONZERO: i32 = 0
+export const FILL_EVENODD: i32 = 1
+
+export struct Raster {
+    acc: ptr<f64>,
+    w: i32,
+    h: i32,
+    stride: i32,
+    bx0: i32,
+    by0: i32,
+    bx1: i32,
+    by1: i32
+}
+
+export function raster_new(w: i32, h: i32) -> Raster {
+    let stride: i32 = w + 2
+    let a: ptr<f64> = calloc((stride as i64) * ((h + 1) as i64), 8) as ptr<f64>
+    return Raster { acc: a, w: w, h: h, stride: stride, bx0: w, by0: h, bx1: 0, by1: 0 }
+}
+
+export function raster_free(r: ptr<Raster>) -> void {
+    if r.acc != null {
+        free(r.acc as ptr<void>)
+    }
+    r.acc = null
+}
+
+# True when no edge has been added since the last sweep.
+export function raster_empty(r: ptr<Raster>) -> bool {
+    return r.by1 <= r.by0 or r.bx1 < r.bx0
+}
+
+function ras_seg(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
+    let mut dir: f64 = 1.0
+    let mut x0: f64 = ax
+    let mut y0: f64 = ay
+    let mut x1: f64 = bx
+    let mut y1: f64 = by
+    if ay > by {
+        dir = -1.0
+        x0 = bx
+        y0 = by
+        x1 = ax
+        y1 = ay
+    }
+    let h: f64 = r.h as f64
+    if y1 <= 0.0 or y0 >= h {
+        return
+    }
+    let dxdy: f64 = (x1 - x0) / (y1 - y0)
+    let mut x: f64 = x0
+    let mut ystart: i32 = 0
+    if y0 < 0.0 {
+        x = x - y0 * dxdy
+    } else {
+        ystart = floor(y0) as i32
+    }
+    let mut yend: i32 = ceil(y1) as i32
+    if yend > r.h {
+        yend = r.h
+    }
+    if ystart < r.by0 {
+        r.by0 = ystart
+    }
+    if yend > r.by1 {
+        r.by1 = yend
+    }
+    let a: ptr<f64> = r.acc
+    for y in ystart to yend {
+        let row: i32 = y * r.stride
+        let mut top: f64 = y as f64
+        if y0 > top {
+            top = y0
+        }
+        let mut bot: f64 = (y + 1) as f64
+        if y1 < bot {
+            bot = y1
+        }
+        let dy: f64 = bot - top
+        let xnext: f64 = x + dxdy * dy
+        let d: f64 = dy * dir
+        let mut xa: f64 = x
+        let mut xb: f64 = xnext
+        if xnext < x {
+            xa = xnext
+            xb = x
+        }
+        let xaf: f64 = floor(xa)
+        let xai: i32 = xaf as i32
+        let xbc: f64 = ceil(xb)
+        let xbi: i32 = xbc as i32
+        if xai < r.bx0 {
+            r.bx0 = xai
+        }
+        if xbi > r.bx1 {
+            r.bx1 = xbi
+        }
+        if xbi <= xai + 1 {
+            let xmf: f64 = 0.5 * (x + xnext) - xaf
+            a[row + xai] = a[row + xai] + d - d * xmf
+            a[row + xai + 1] = a[row + xai + 1] + d * xmf
+        } else {
+            let s: f64 = 1.0 / (xb - xa)
+            let x0f: f64 = xa - xaf
+            let a0: f64 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f)
+            let x1f: f64 = xb - xbc + 1.0
+            let am: f64 = 0.5 * s * x1f * x1f
+            a[row + xai] = a[row + xai] + d * a0
+            if xbi == xai + 2 {
+                a[row + xai + 1] = a[row + xai + 1] + d * (1.0 - a0 - am)
+            } else {
+                let a1: f64 = s * (1.5 - x0f)
+                a[row + xai + 1] = a[row + xai + 1] + d * (a1 - a0)
+                for xi in (xai + 2) to (xbi - 1) {
+                    a[row + xi] = a[row + xi] + d * s
+                }
+                let a2: f64 = a1 + ((xbi - xai - 3) as f64) * s
+                a[row + xbi - 1] = a[row + xbi - 1] + d * (1.0 - a2 - am)
+            }
+            a[row + xbi] = a[row + xbi] + d * am
+        }
+        x = xnext
+    }
+}
+
+# Adds one edge from a to b in device pixels.
+export function raster_line(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
+    if ay == by {
+        return
+    }
+    let w: f64 = r.w as f64
+    if ax <= 0.0 and bx <= 0.0 {
+        ras_seg(r, 0.0, ay, 0.0, by)
+        return
+    }
+    if ax >= w and bx >= w {
+        ras_seg(r, w, ay, w, by)
+        return
+    }
+    if (ax < 0.0) != (bx < 0.0) {
+        let my: f64 = ay + (0.0 - ax) / (bx - ax) * (by - ay)
+        raster_line(r, ax, ay, 0.0, my)
+        raster_line(r, 0.0, my, bx, by)
+        return
+    }
+    if (ax > w) != (bx > w) {
+        let my2: f64 = ay + (w - ax) / (bx - ax) * (by - ay)
+        raster_line(r, ax, ay, w, my2)
+        raster_line(r, w, my2, bx, by)
+        return
+    }
+    ras_seg(r, ax, ay, bx, by)
+}
+
+# First row and one past the last row that hold coverage.
+export function raster_y0(r: ptr<Raster>) -> i32 {
+    if r.by0 < 0 {
+        return 0
+    }
+    return r.by0
+}
+
+export function raster_y1(r: ptr<Raster>) -> i32 {
+    if r.by1 > r.h {
+        return r.h
+    }
+    return r.by1
+}
+
+export function raster_x0(r: ptr<Raster>) -> i32 {
+    if r.bx0 < 0 {
+        return 0
+    }
+    return r.bx0
+}
+
+# One past the last column that can hold coverage.
+export function raster_x1(r: ptr<Raster>) -> i32 {
+    if r.bx1 + 1 > r.w {
+        return r.w
+    }
+    return r.bx1 + 1
+}
+
+# Writes the coverage of row y, from raster_x0 to raster_x1, into out and clears that row of the
+# buffer. out[0] is the pixel at raster_x0. Coverage is from 0 to 1.
+export function raster_row(r: ptr<Raster>, y: i32, rule: i32, out: ptr<f64>) -> void {
+    let x0: i32 = raster_x0(r)
+    let x1: i32 = raster_x1(r)
+    let row: i32 = y * r.stride
+    let a: ptr<f64> = r.acc
+    let mut sum: f64 = 0.0
+    for x in x0 to x1 {
+        sum = sum + a[row + x]
+        a[row + x] = 0.0
+        let mut c: f64 = sum
+        if c < 0.0 {
+            c = -c
+        }
+        if rule == FILL_EVENODD {
+            c = c - 2.0 * floor(c * 0.5)
+            if c > 1.0 {
+                c = 2.0 - c
+            }
+        } else {
+            if c > 1.0 {
+                c = 1.0
+            }
+        }
+        out[x - x0] = c
+    }
+    let last: i32 = r.bx1 + 2
+    for x in x1 to last {
+        if x < r.stride {
+            a[row + x] = 0.0
+        }
+    }
+}
+
+# Call after the last raster_row of a sweep.
+export function raster_done(r: ptr<Raster>) -> void {
+    r.bx0 = r.w
+    r.by0 = r.h
+    r.bx1 = 0
+    r.by1 = 0
+}

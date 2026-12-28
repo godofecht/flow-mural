@@ -1,0 +1,186 @@
+# @module mural.base
+# Numbers and colours shared by every module. A colour in the public API is an i32 of the form
+# 0xRRGGBB with a separate alpha from 0 to 1. Angles are radians. y grows downward.
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function floor(x: f64) -> f64
+    function fabs(x: f64) -> f64
+    function fmod(x: f64, y: f64) -> f64
+    function pow(x: f64, y: f64) -> f64
+}
+
+export const PI: f64 = 3.141592653589793
+export const TAU: f64 = 6.283185307179586
+
+export function minf(a: f64, b: f64) -> f64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+export function maxf(a: f64, b: f64) -> f64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+export function mini(a: i32, b: i32) -> i32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+export function maxi(a: i32, b: i32) -> i32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+export function clampf(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+export function clampi(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+export function lerp(a: f64, b: f64, t: f64) -> f64 {
+    return a + (b - a) * t
+}
+
+# Maps x from the range a..b to the range c..d. Values outside a..b continue the line.
+export function remap(x: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    return c + (d - c) * (x - a) / (b - a)
+}
+
+export function smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t: f64 = clampf((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+export function fract(x: f64) -> f64 {
+    return x - floor(x)
+}
+
+export function radians(deg: f64) -> f64 {
+    return deg * PI / 180.0
+}
+
+# ---- colour ---------------------------------------------------------------------------------------
+
+export function rgb(r: i32, g: i32, b: i32) -> i32 {
+    return (clampi(r, 0, 255) << 16) | (clampi(g, 0, 255) << 8) | clampi(b, 0, 255)
+}
+
+export function gray(v: i32) -> i32 {
+    return rgb(v, v, v)
+}
+
+export function red_of(c: i32) -> i32 {
+    return (c >> 16) & 255
+}
+
+export function green_of(c: i32) -> i32 {
+    return (c >> 8) & 255
+}
+
+export function blue_of(c: i32) -> i32 {
+    return c & 255
+}
+
+function hue_part(p: f64, q: f64, t0: f64) -> f64 {
+    let t: f64 = fract(t0)
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t
+    }
+    if t < 0.5 {
+        return q
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0
+    }
+    return p
+}
+
+# Hue in turns (0 to 1, wraps), saturation and lightness from 0 to 1.
+export function hsl(h: f64, s: f64, l: f64) -> i32 {
+    let sc: f64 = clampf(s, 0.0, 1.0)
+    let lc: f64 = clampf(l, 0.0, 1.0)
+    let mut q: f64 = lc + sc - lc * sc
+    if lc < 0.5 {
+        q = lc * (1.0 + sc)
+    }
+    let p: f64 = 2.0 * lc - q
+    let r: f64 = hue_part(p, q, h + 1.0 / 3.0)
+    let g: f64 = hue_part(p, q, h)
+    let b: f64 = hue_part(p, q, h - 1.0 / 3.0)
+    return rgb((r * 255.0 + 0.5) as i32, (g * 255.0 + 0.5) as i32, (b * 255.0 + 0.5) as i32)
+}
+
+# Mixes two colours in linear light, so a blend of red and green passes through yellow.
+export function mix_rgb(a: i32, b: i32, t: f64) -> i32 {
+    let k: f64 = clampf(t, 0.0, 1.0)
+    let r: f64 = lerp(pow((red_of(a) as f64) / 255.0, 2.2), pow((red_of(b) as f64) / 255.0, 2.2), k)
+    let g: f64 = lerp(pow((green_of(a) as f64) / 255.0, 2.2), pow((green_of(b) as f64) / 255.0, 2.2), k)
+    let bl: f64 = lerp(pow((blue_of(a) as f64) / 255.0, 2.2), pow((blue_of(b) as f64) / 255.0, 2.2), k)
+    let inv: f64 = 1.0 / 2.2
+    return rgb((pow(r, inv) * 255.0 + 0.5) as i32, (pow(g, inv) * 255.0 + 0.5) as i32, (pow(bl, inv) * 255.0 + 0.5) as i32)
+}
+
+# ---- repeatable noise ------------------------------------------------------------------------------
+
+export function hash2(x: i32, y: i32) -> f64 {
+    let mut h: u32 = ((x * 374761393) + (y * 668265263)) as u32
+    h = (h ^ (h >> 13)) * 1274126177
+    h = h ^ (h >> 16)
+    return ((h & 16777215) as f64) / 16777216.0
+}
+
+# Smooth value noise from 0 to 1. The same x and y always give the same value.
+export function noise2(x: f64, y: f64) -> f64 {
+    let xi: i32 = floor(x) as i32
+    let yi: i32 = floor(y) as i32
+    let fx: f64 = x - floor(x)
+    let fy: f64 = y - floor(y)
+    let u: f64 = fx * fx * (3.0 - 2.0 * fx)
+    let v: f64 = fy * fy * (3.0 - 2.0 * fy)
+    let a: f64 = lerp(hash2(xi, yi), hash2(xi + 1, yi), u)
+    let b: f64 = lerp(hash2(xi, yi + 1), hash2(xi + 1, yi + 1), u)
+    return lerp(a, b, v)
+}
+
+# Layered noise. More octaves add finer detail.
+export function fbm2(x: f64, y: f64, octaves: i32) -> f64 {
+    let mut sum: f64 = 0.0
+    let mut amp: f64 = 0.5
+    let mut fx: f64 = x
+    let mut fy: f64 = y
+    let mut norm: f64 = 0.0
+    for i in 0 to octaves {
+        sum = sum + amp * noise2(fx, fy)
+        norm = norm + amp
+        amp = amp * 0.5
+        fx = fx * 2.03 + 17.1
+        fy = fy * 2.03 + 9.7
+    }
+    return sum / norm
+}

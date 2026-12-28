@@ -1,0 +1,461 @@
+# @module mural.canvas
+# The drawing surface of a sketch. A Canvas holds a picture, a current transform, a fill and a
+# stroke. Shapes use the fill and the stroke that are set when they are drawn. Sizes are in
+# points: a canvas made with scale 2 has twice the pixels and draws the same picture.
+#
+# Pixels stay until something draws over them. A sketch that wants an empty frame calls
+# `background` first, and a sketch that wants trails leaves it out. A window and a recording
+# behave the same way.
+
+import .mat { Mat, mat_identity, mat_mul, mat_translate, mat_scale, mat_rotate, mat_invert, mat_x, mat_y, mat_zoom }
+import .surface { Surface, surface_new, surface_free, surface_clear }
+import .raster { Raster, raster_new, raster_free, raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
+import .paint { Paint, Gradient, paint_solid, paint_span, PAINT_LINEAR, PAINT_RADIAL, PAINT_CONIC, SPREAD_PAD, GRAD_MAX_STOPS, GRAD_LUT }
+import .blend { blend_span, BLEND_NORMAL }
+import .path { Path, path_new, path_free, path_clear, path_first, path_last }
+import .stroke { StrokeStyle, stroke_path, dash_path, CAP_BUTT, JOIN_MITER }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
+}
+
+const STACK_DEPTH: i32 = 32
+const GRAD_POOL: i32 = 64
+export const DASH_MAX: i32 = 8
+
+export struct CanvasState {
+    m: Mat,
+    fill: Paint,
+    stroke: Paint,
+    has_fill: bool,
+    has_stroke: bool,
+    style: StrokeStyle,
+    alpha: f64,
+    blend: i32,
+    rule: i32,
+    cx0: i32,
+    cy0: i32,
+    cx1: i32,
+    cy1: i32,
+    masked: bool,
+    dash_n: i32,
+    dash_off: f64,
+    font: i32,
+    text_size: f64,
+    text_align: i32,
+    text_base: i32,
+    tracking: f64
+}
+
+export struct Canvas {
+    s: Surface,
+    w: f64,
+    h: f64,
+    scale: f64,
+    ras: Raster,
+    path: Path,
+    tmp: Path,
+    cov: ptr<f64>,
+    row: ptr<f64>,
+    st: CanvasState,
+    stack: ptr<CanvasState>,
+    depth: i32,
+    dash: ptr<f64>,
+    dash_stack: ptr<f64>,
+    grads: ptr<Gradient>,
+    grad_stops: ptr<f64>,
+    grad_luts: ptr<f64>,
+    ngrad: i32,
+    mask: ptr<u8>,
+    mask_stack: ptr<u8>,
+    mask_depth: i32
+}
+
+function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
+    return CanvasState {
+        m: mat_scale(scale, scale),
+        fill: paint_solid(0xffffff, 1.0),
+        stroke: paint_solid(0x000000, 1.0),
+        has_fill: true,
+        has_stroke: false,
+        style: StrokeStyle { width: 1.0, cap: CAP_BUTT, join: JOIN_MITER, miter: 10.0 },
+        alpha: 1.0,
+        blend: BLEND_NORMAL,
+        rule: FILL_NONZERO,
+        cx0: 0,
+        cy0: 0,
+        cx1: pw,
+        cy1: ph,
+        masked: false,
+        dash_n: 0,
+        dash_off: 0.0,
+        font: 0,
+        text_size: 16.0,
+        text_align: 0,
+        text_base: 0,
+        tracking: 0.0
+    }
+}
+
+# A canvas of w by h points. scale is the number of pixels for each point, 1 or 2 as a rule.
+export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
+    let pw: i32 = ((w as f64) * scale + 0.5) as i32
+    let ph: i32 = ((h as f64) * scale + 0.5) as i32
+    return Canvas {
+        s: surface_new(pw, ph),
+        w: w as f64,
+        h: h as f64,
+        scale: scale,
+        ras: raster_new(pw, ph),
+        path: path_new(),
+        tmp: path_new(),
+        cov: calloc((pw + 4) as i64, 8) as ptr<f64>,
+        row: calloc(((pw + 4) * 4) as i64, 8) as ptr<f64>,
+        st: state_default(scale, pw, ph),
+        stack: calloc(STACK_DEPTH as i64, sizeof<CanvasState>()) as ptr<CanvasState>,
+        depth: 0,
+        dash: calloc(DASH_MAX as i64, 8) as ptr<f64>,
+        dash_stack: calloc((DASH_MAX * STACK_DEPTH) as i64, 8) as ptr<f64>,
+        grads: calloc(GRAD_POOL as i64, sizeof<Gradient>()) as ptr<Gradient>,
+        grad_stops: calloc((GRAD_POOL * GRAD_MAX_STOPS * 5) as i64, 8) as ptr<f64>,
+        grad_luts: calloc((GRAD_POOL * GRAD_LUT * 4) as i64, 8) as ptr<f64>,
+        ngrad: 0,
+        mask: null,
+        mask_stack: null,
+        mask_depth: 0
+    }
+}
+
+export function canvas_free(c: ptr<Canvas>) -> void {
+    surface_free(&c.s)
+    raster_free(&c.ras)
+    path_free(&c.path)
+    path_free(&c.tmp)
+    free(c.cov as ptr<void>)
+    free(c.row as ptr<void>)
+    free(c.stack as ptr<void>)
+    free(c.dash as ptr<void>)
+    free(c.dash_stack as ptr<void>)
+    free(c.grads as ptr<void>)
+    free(c.grad_stops as ptr<void>)
+    free(c.grad_luts as ptr<void>)
+    if c.mask != null {
+        free(c.mask as ptr<void>)
+    }
+    if c.mask_stack != null {
+        free(c.mask_stack as ptr<void>)
+    }
+}
+
+# Puts every setting back to its start value and forgets the gradients of the last frame. The
+# picture stays. A sketch loop calls this once at the start of each frame.
+export function begin_frame(c: ptr<Canvas>) -> void {
+    c.st = state_default(c.scale, c.s.w, c.s.h)
+    c.depth = 0
+    c.ngrad = 0
+    c.mask_depth = 0
+    path_clear(&c.path)
+}
+
+# Fills the whole picture with one colour, whatever the transform and the clip.
+export function background(c: ptr<Canvas>, color: i32) -> void {
+    surface_clear(&c.s, color, 1.0)
+}
+
+# Makes the whole picture transparent.
+export function erase_all(c: ptr<Canvas>) -> void {
+    surface_clear(&c.s, 0, 0.0)
+}
+
+# ---- state ----------------------------------------------------------------------------------------
+
+export function save(c: ptr<Canvas>) -> void {
+    if c.depth >= STACK_DEPTH {
+        return
+    }
+    c.stack[c.depth] = c.st
+    for i in 0 to DASH_MAX {
+        c.dash_stack[c.depth * DASH_MAX + i] = c.dash[i]
+    }
+    c.depth = c.depth + 1
+}
+
+export function restore(c: ptr<Canvas>) -> void {
+    if c.depth <= 0 {
+        return
+    }
+    c.depth = c.depth - 1
+    let was_masked: bool = c.st.masked
+    c.st = c.stack[c.depth]
+    for i in 0 to DASH_MAX {
+        c.dash[i] = c.dash_stack[c.depth * DASH_MAX + i]
+    }
+    if was_masked and c.mask_depth > 0 {
+        c.mask_depth = c.mask_depth - 1
+    }
+}
+
+export function translate(c: ptr<Canvas>, x: f64, y: f64) -> void {
+    c.st.m = mat_mul(c.st.m, mat_translate(x, y))
+}
+
+export function rotate(c: ptr<Canvas>, angle: f64) -> void {
+    c.st.m = mat_mul(c.st.m, mat_rotate(angle))
+}
+
+export function scale(c: ptr<Canvas>, x: f64, y: f64) -> void {
+    c.st.m = mat_mul(c.st.m, mat_scale(x, y))
+}
+
+export function transform(c: ptr<Canvas>, m: Mat) -> void {
+    c.st.m = mat_mul(c.st.m, m)
+}
+
+export function reset_transform(c: ptr<Canvas>) -> void {
+    c.st.m = mat_scale(c.scale, c.scale)
+}
+
+function paint_fix(c: ptr<Canvas>, p: ptr<Paint>) -> void {
+    let inv: Mat = mat_invert(c.st.m)
+    p.ia = inv.a
+    p.ib = inv.b
+    p.ic = inv.c
+    p.id = inv.d
+    p.ie = inv.e
+    p.ig = inv.f
+}
+
+export function fill(c: ptr<Canvas>, color: i32) -> void {
+    c.st.fill = paint_solid(color, 1.0)
+    c.st.has_fill = true
+}
+
+export function fill_a(c: ptr<Canvas>, color: i32, alpha: f64) -> void {
+    c.st.fill = paint_solid(color, alpha)
+    c.st.has_fill = true
+}
+
+export function no_fill(c: ptr<Canvas>) -> void {
+    c.st.has_fill = false
+}
+
+export function stroke(c: ptr<Canvas>, color: i32) -> void {
+    c.st.stroke = paint_solid(color, 1.0)
+    c.st.has_stroke = true
+}
+
+export function stroke_a(c: ptr<Canvas>, color: i32, alpha: f64) -> void {
+    c.st.stroke = paint_solid(color, alpha)
+    c.st.has_stroke = true
+}
+
+export function no_stroke(c: ptr<Canvas>) -> void {
+    c.st.has_stroke = false
+}
+
+# Fills with a gradient. The gradient keeps the place it has under the current transform.
+export function fill_with(c: ptr<Canvas>, g: ptr<Gradient>) -> void {
+    c.st.fill = paint_solid(0xffffff, 1.0)
+    c.st.fill.kind = g.kind
+    c.st.fill.grad = g
+    paint_fix(c, &c.st.fill)
+    c.st.has_fill = true
+}
+
+export function stroke_with(c: ptr<Canvas>, g: ptr<Gradient>) -> void {
+    c.st.stroke = paint_solid(0xffffff, 1.0)
+    c.st.stroke.kind = g.kind
+    c.st.stroke.grad = g
+    paint_fix(c, &c.st.stroke)
+    c.st.has_stroke = true
+}
+
+export function stroke_width(c: ptr<Canvas>, w: f64) -> void {
+    c.st.style.width = w
+}
+
+export function line_cap(c: ptr<Canvas>, cap: i32) -> void {
+    c.st.style.cap = cap
+}
+
+export function line_join(c: ptr<Canvas>, join: i32) -> void {
+    c.st.style.join = join
+}
+
+export function miter_limit(c: ptr<Canvas>, limit: f64) -> void {
+    c.st.style.miter = limit
+}
+
+# Strokes in dashes of length `on` with gaps of length `off`.
+export function dash(c: ptr<Canvas>, on: f64, off: f64) -> void {
+    c.dash[0] = on
+    c.dash[1] = off
+    c.st.dash_n = 2
+}
+
+# Adds one more length to the dash pattern. Lengths alternate drawn and skipped.
+export function dash_add(c: ptr<Canvas>, length: f64) -> void {
+    if c.st.dash_n < DASH_MAX {
+        c.dash[c.st.dash_n] = length
+        c.st.dash_n = c.st.dash_n + 1
+    }
+}
+
+export function dash_offset(c: ptr<Canvas>, offset: f64) -> void {
+    c.st.dash_off = offset
+}
+
+export function no_dash(c: ptr<Canvas>) -> void {
+    c.st.dash_n = 0
+}
+
+# Opacity from 0 to 1 for everything drawn after this call.
+export function opacity(c: ptr<Canvas>, alpha: f64) -> void {
+    c.st.alpha = alpha
+}
+
+export function blend_mode(c: ptr<Canvas>, mode: i32) -> void {
+    c.st.blend = mode
+}
+
+export function fill_rule(c: ptr<Canvas>, rule: i32) -> void {
+    c.st.rule = rule
+}
+
+# ---- gradients ------------------------------------------------------------------------------------
+
+function grad_take(c: ptr<Canvas>, kind: i32) -> ptr<Gradient> {
+    let mut i: i32 = c.ngrad
+    if i >= GRAD_POOL {
+        i = GRAD_POOL - 1
+    } else {
+        c.ngrad = c.ngrad + 1
+    }
+    let g: ptr<Gradient> = &c.grads[i]
+    g.kind = kind
+    g.spread = SPREAD_PAD
+    g.n = 0
+    g.built = false
+    g.stops = &c.grad_stops[i * GRAD_MAX_STOPS * 5]
+    g.lut = &c.grad_luts[i * GRAD_LUT * 4]
+    return g
+}
+
+# A gradient along the line from x0, y0 to x1, y1. Add colours with `stop`. It lives until the
+# next frame begins.
+export function linear(c: ptr<Canvas>, x0: f64, y0: f64, x1: f64, y1: f64) -> ptr<Gradient> {
+    let g: ptr<Gradient> = grad_take(c, PAINT_LINEAR)
+    g.x0 = x0
+    g.y0 = y0
+    g.x1 = x1
+    g.y1 = y1
+    return g
+}
+
+# A gradient that grows outward from cx, cy, from radius r0 to radius r1.
+export function radial(c: ptr<Canvas>, cx: f64, cy: f64, r0: f64, r1: f64) -> ptr<Gradient> {
+    let g: ptr<Gradient> = grad_take(c, PAINT_RADIAL)
+    g.x0 = cx
+    g.y0 = cy
+    g.r0 = r0
+    g.r1 = r1
+    return g
+}
+
+# A gradient that turns around cx, cy, starting at `angle`.
+export function conic(c: ptr<Canvas>, cx: f64, cy: f64, angle: f64) -> ptr<Gradient> {
+    let g: ptr<Gradient> = grad_take(c, PAINT_CONIC)
+    g.x0 = cx
+    g.y0 = cy
+    g.r0 = angle
+    return g
+}
+
+# ---- drawing --------------------------------------------------------------------------------------
+
+# Paints the coverage in the raster with p and empties the raster.
+export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
+    if raster_empty(&c.ras) {
+        raster_done(&c.ras)
+        return
+    }
+    let y0: i32 = raster_y0(&c.ras)
+    let y1: i32 = raster_y1(&c.ras)
+    let x0: i32 = raster_x0(&c.ras)
+    let x1: i32 = raster_x1(&c.ras)
+    let mut xa: i32 = x0
+    if c.st.cx0 > xa {
+        xa = c.st.cx0
+    }
+    let mut xb: i32 = x1
+    if c.st.cx1 < xb {
+        xb = c.st.cx1
+    }
+    let sw: i32 = c.s.w
+    for y in y0 to y1 {
+        raster_row(&c.ras, y, rule, c.cov)
+        if y < c.st.cy0 or y >= c.st.cy1 or xb <= xa {
+            continue
+        }
+        paint_span(p, y, xa, xb - xa, c.row)
+        let mut mk: ptr<u8> = null
+        if c.st.masked and c.mask_depth > 0 {
+            mk = &c.mask_stack[(c.mask_depth - 1) * sw * c.s.h + y * sw + xa]
+        }
+        blend_span(&c.s.px[(y * sw + xa) * 4], c.row, &c.cov[xa - x0], xb - xa, c.st.alpha, c.st.blend, mk)
+    }
+    raster_done(&c.ras)
+}
+
+# Adds the outline of p to the raster under the current transform, closing every contour.
+export function canvas_add_fill(c: ptr<Canvas>, p: ptr<Path>) -> void {
+    let m: Mat = c.st.m
+    for k in 0 to p.nc {
+        let a: i32 = path_first(p, k)
+        let b: i32 = path_last(p, k)
+        if b - a < 2 {
+            continue
+        }
+        let fx: f64 = mat_x(m, p.x[a], p.y[a])
+        let fy: f64 = mat_y(m, p.x[a], p.y[a])
+        let mut px: f64 = fx
+        let mut py: f64 = fy
+        for i in (a + 1) to b {
+            let qx: f64 = mat_x(m, p.x[i], p.y[i])
+            let qy: f64 = mat_y(m, p.x[i], p.y[i])
+            raster_line(&c.ras, px, py, qx, qy)
+            px = qx
+            py = qy
+        }
+        raster_line(&c.ras, px, py, fx, fy)
+    }
+}
+
+# Fills and strokes p with the current fill and stroke.
+export function draw_path(c: ptr<Canvas>, p: ptr<Path>) -> void {
+    if c.st.has_fill {
+        canvas_add_fill(c, p)
+        canvas_flush(c, &c.st.fill, c.st.rule)
+    }
+    if c.st.has_stroke and c.st.style.width > 0.0 {
+        if c.st.dash_n > 0 {
+            dash_path(p, &c.tmp, c.dash, c.st.dash_n, c.st.dash_off)
+            stroke_path(&c.tmp, c.st.m, &c.st.style, &c.ras)
+        } else {
+            stroke_path(p, c.st.m, &c.st.style, &c.ras)
+        }
+        canvas_flush(c, &c.st.stroke, FILL_NONZERO)
+    }
+}
+
+# Sets how finely the next curves are cut, from the current transform.
+export function canvas_sync(c: ptr<Canvas>) -> void {
+    let z: f64 = mat_zoom(c.st.m)
+    if z > 0.0001 {
+        c.path.tol = 0.15 / z
+    } else {
+        c.path.tol = 0.15
+    }
+}

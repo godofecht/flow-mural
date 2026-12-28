@@ -1,0 +1,263 @@
+# @module mural.path
+# An outline made of contours. Curves are turned into short straight pieces as they are added, to
+# within `tol` units of the true curve. A contour is a run of points that is open or closed.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function realloc(p: ptr<void>, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function ceil(x: f64) -> f64
+    function acos(x: f64) -> f64
+}
+
+export struct Path {
+    x: ptr<f64>,
+    y: ptr<f64>,
+    cap: i32,
+    n: i32,
+    start: ptr<i32>,
+    closed: ptr<i32>,
+    ccap: i32,
+    nc: i32,
+    tol: f64,
+    open: bool
+}
+
+export function path_new() -> Path {
+    let cap: i32 = 256
+    let ccap: i32 = 32
+    return Path {
+        x: calloc(cap as i64, 8) as ptr<f64>,
+        y: calloc(cap as i64, 8) as ptr<f64>,
+        cap: cap,
+        n: 0,
+        start: calloc(ccap as i64, 4) as ptr<i32>,
+        closed: calloc(ccap as i64, 4) as ptr<i32>,
+        ccap: ccap,
+        nc: 0,
+        tol: 0.2,
+        open: false
+    }
+}
+
+export function path_free(p: ptr<Path>) -> void {
+    free(p.x as ptr<void>)
+    free(p.y as ptr<void>)
+    free(p.start as ptr<void>)
+    free(p.closed as ptr<void>)
+    p.n = 0
+    p.nc = 0
+}
+
+export function path_clear(p: ptr<Path>) -> void {
+    p.n = 0
+    p.nc = 0
+    p.open = false
+}
+
+function path_push(p: ptr<Path>, x: f64, y: f64) -> void {
+    if p.n >= p.cap {
+        p.cap = p.cap * 2
+        p.x = realloc(p.x as ptr<void>, (p.cap as i64) * 8) as ptr<f64>
+        p.y = realloc(p.y as ptr<void>, (p.cap as i64) * 8) as ptr<f64>
+    }
+    p.x[p.n] = x
+    p.y[p.n] = y
+    p.n = p.n + 1
+}
+
+# Starts a new contour at x, y.
+export function path_move(p: ptr<Path>, x: f64, y: f64) -> void {
+    if p.nc >= p.ccap {
+        p.ccap = p.ccap * 2
+        p.start = realloc(p.start as ptr<void>, (p.ccap as i64) * 4) as ptr<i32>
+        p.closed = realloc(p.closed as ptr<void>, (p.ccap as i64) * 4) as ptr<i32>
+    }
+    p.start[p.nc] = p.n
+    p.closed[p.nc] = 0
+    p.nc = p.nc + 1
+    p.open = true
+    path_push(p, x, y)
+}
+
+export function path_line(p: ptr<Path>, x: f64, y: f64) -> void {
+    if not p.open {
+        path_move(p, x, y)
+        return
+    }
+    path_push(p, x, y)
+}
+
+# Closes the current contour. The next point starts a new one.
+export function path_close(p: ptr<Path>) -> void {
+    if p.nc > 0 and p.open {
+        p.closed[p.nc - 1] = 1
+    }
+    p.open = false
+}
+
+# First point of contour i and one past its last point.
+export function path_first(p: ptr<Path>, i: i32) -> i32 {
+    return p.start[i]
+}
+
+export function path_last(p: ptr<Path>, i: i32) -> i32 {
+    if i + 1 < p.nc {
+        return p.start[i + 1]
+    }
+    return p.n
+}
+
+function steps_for(dev: f64, tol: f64) -> i32 {
+    let mut n: i32 = ceil(sqrt(dev / tol)) as i32
+    if n < 1 {
+        n = 1
+    }
+    if n > 400 {
+        n = 400
+    }
+    return n
+}
+
+function absf(v: f64) -> f64 {
+    if v < 0.0 {
+        return -v
+    }
+    return v
+}
+
+# A quadratic curve from the current point through control point c to x, y.
+export function path_quad(p: ptr<Path>, cx: f64, cy: f64, x: f64, y: f64) -> void {
+    if not p.open {
+        path_move(p, cx, cy)
+    }
+    let x0: f64 = p.x[p.n - 1]
+    let y0: f64 = p.y[p.n - 1]
+    let ddx: f64 = x0 - 2.0 * cx + x
+    let ddy: f64 = y0 - 2.0 * cy + y
+    let n: i32 = steps_for(0.25 * sqrt(ddx * ddx + ddy * ddy), p.tol)
+    for i in 1 to (n + 1) {
+        let t: f64 = (i as f64) / (n as f64)
+        let u: f64 = 1.0 - t
+        path_push(p, u * u * x0 + 2.0 * u * t * cx + t * t * x, u * u * y0 + 2.0 * u * t * cy + t * t * y)
+    }
+}
+
+# A cubic curve from the current point with control points a and b to x, y.
+export function path_cubic(p: ptr<Path>, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) -> void {
+    if not p.open {
+        path_move(p, ax, ay)
+    }
+    let x0: f64 = p.x[p.n - 1]
+    let y0: f64 = p.y[p.n - 1]
+    let d1x: f64 = x0 - 2.0 * ax + bx
+    let d1y: f64 = y0 - 2.0 * ay + by
+    let d2x: f64 = ax - 2.0 * bx + x
+    let d2y: f64 = ay - 2.0 * by + y
+    let mut dev: f64 = sqrt(d1x * d1x + d1y * d1y)
+    let dev2: f64 = sqrt(d2x * d2x + d2y * d2y)
+    if dev2 > dev {
+        dev = dev2
+    }
+    let n: i32 = steps_for(0.75 * dev, p.tol)
+    for i in 1 to (n + 1) {
+        let t: f64 = (i as f64) / (n as f64)
+        let u: f64 = 1.0 - t
+        let k0: f64 = u * u * u
+        let k1: f64 = 3.0 * u * u * t
+        let k2: f64 = 3.0 * u * t * t
+        let k3: f64 = t * t * t
+        path_push(p, k0 * x0 + k1 * ax + k2 * bx + k3 * x, k0 * y0 + k1 * ay + k2 * by + k3 * y)
+    }
+}
+
+# An arc of an ellipse with centre cx, cy and radii rx, ry, from angle a0 to angle a1. A line joins
+# it to the current point when a contour is open.
+export function path_arc(p: ptr<Path>, cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, a1: f64) -> void {
+    let mut r: f64 = rx
+    if ry > r {
+        r = ry
+    }
+    let mut step: f64 = 0.5
+    if r > p.tol {
+        step = 2.0 * acos(1.0 - p.tol / r)
+    }
+    let mut n: i32 = ceil(absf(a1 - a0) / step) as i32
+    if n < 1 {
+        n = 1
+    }
+    if n > 720 {
+        n = 720
+    }
+    for i in 0 to (n + 1) {
+        let a: f64 = a0 + (a1 - a0) * (i as f64) / (n as f64)
+        path_line(p, cx + rx * cos(a), cy + ry * sin(a))
+    }
+}
+
+export function path_rect(p: ptr<Path>, x: f64, y: f64, w: f64, h: f64) -> void {
+    path_move(p, x, y)
+    path_line(p, x + w, y)
+    path_line(p, x + w, y + h)
+    path_line(p, x, y + h)
+    path_close(p)
+}
+
+export function path_ellipse(p: ptr<Path>, cx: f64, cy: f64, rx: f64, ry: f64) -> void {
+    p.open = false
+    path_arc(p, cx, cy, rx, ry, 0.0, 6.283185307179586)
+    p.n = p.n - 1
+    path_close(p)
+}
+
+# A rectangle with a radius for each corner: top left, top right, bottom right, bottom left.
+export function path_round_rect(p: ptr<Path>, x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64) -> void {
+    let mut lim: f64 = w * 0.5
+    if h * 0.5 < lim {
+        lim = h * 0.5
+    }
+    let mut r0: f64 = tl
+    let mut r1: f64 = tr
+    let mut r2: f64 = br
+    let mut r3: f64 = bl
+    if r0 > lim {
+        r0 = lim
+    }
+    if r1 > lim {
+        r1 = lim
+    }
+    if r2 > lim {
+        r2 = lim
+    }
+    if r3 > lim {
+        r3 = lim
+    }
+    let q: f64 = 1.5707963267948966
+    p.open = false
+    path_arc(p, x + r0, y + r0, r0, r0, 2.0 * q, 3.0 * q)
+    path_arc(p, x + w - r1, y + r1, r1, r1, 3.0 * q, 4.0 * q)
+    path_arc(p, x + w - r2, y + h - r2, r2, r2, 0.0, q)
+    path_arc(p, x + r3, y + h - r3, r3, r3, q, 2.0 * q)
+    path_close(p)
+}
+
+# The total length of contour i, counting the closing piece of a closed contour.
+export function path_length(p: ptr<Path>, i: i32) -> f64 {
+    let a: i32 = path_first(p, i)
+    let b: i32 = path_last(p, i)
+    let mut sum: f64 = 0.0
+    for k in (a + 1) to b {
+        let dx: f64 = p.x[k] - p.x[k - 1]
+        let dy: f64 = p.y[k] - p.y[k - 1]
+        sum = sum + sqrt(dx * dx + dy * dy)
+    }
+    if p.closed[i] != 0 and b - a > 1 {
+        let cx: f64 = p.x[a] - p.x[b - 1]
+        let cy: f64 = p.y[a] - p.y[b - 1]
+        sum = sum + sqrt(cx * cx + cy * cy)
+    }
+    return sum
+}

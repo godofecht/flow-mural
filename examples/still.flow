@@ -1,0 +1,74 @@
+# Draws one picture to a file with no window. Run: flow run examples/still.flow -- out.ppm
+import mural.base { rgb, hsl, PI, TAU }
+import mural.surface { surface_save_ppm }
+import mural.canvas { Canvas, canvas_new, begin_frame, background, save, restore, translate, rotate, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width, line_cap, line_join, dash, no_dash, fill_with, stroke_with, linear, radial, conic, blend_mode, opacity }
+import mural.paint { stop }
+import mural.blend { BLEND_SCREEN, BLEND_NORMAL, BLEND_MULTIPLY }
+import mural.stroke { CAP_ROUND, JOIN_ROUND, JOIN_MITER, JOIN_BEVEL, CAP_SQUARE }
+import mural.shapes { rect, round_rect, circle, ellipse, line, triangle, arc, pie, ring, polygon, star, begin_path, move_to, line_to, cubic_to, quad_to, close_path, end_path }
+
+function main() -> i32 {
+    let mut c: Canvas = canvas_new(640, 400, 2.0)
+    c.begin_frame()
+    c.background(0x0d1017)
+
+    # A sky that fades to transparent over the ground.
+    c.fill_with(c.linear(0.0, 0.0, 0.0, 400.0).stop(0.0, 0x1b2440, 1.0).stop(1.0, 0x0d1017, 1.0))
+    c.rect(0.0, 0.0, 640.0, 400.0)
+
+    c.fill_with(c.radial(160.0, 150.0, 0.0, 90.0).stop(0.0, 0xffe9a8, 1.0).stop(0.6, 0xff7a59, 1.0).stop(1.0, 0xff7a59, 0.0))
+    c.circle(160.0, 150.0, 90.0)
+
+    c.fill_with(c.conic(480.0, 130.0, 0.0).stop(0.0, 0xff5a8a, 1.0).stop(0.33, 0x6ee7b7, 1.0).stop(0.66, 0x7aa2ff, 1.0).stop(1.0, 0xff5a8a, 1.0))
+    c.ring(480.0, 130.0, 46.0, 78.0, 0.0, TAU)
+
+    c.no_fill()
+    c.stroke(0xf2f2f2)
+    c.stroke_width(10.0)
+    c.line_join(JOIN_ROUND)
+    c.line_cap(CAP_ROUND)
+    c.begin_path()
+    c.move_to(40.0, 330.0)
+    c.cubic_to(140.0, 220.0, 220.0, 420.0, 320.0, 310.0)
+    c.quad_to(380.0, 250.0, 440.0, 330.0)
+    c.line_to(500.0, 280.0)
+    c.end_path()
+
+    c.stroke_a(0x6ee7b7, 0.9)
+    c.stroke_width(3.0)
+    c.dash(10.0, 7.0)
+    c.arc(480.0, 130.0, 96.0, -PI * 0.75, PI * 0.25)
+    c.no_dash()
+
+    c.stroke(0x0d1017)
+    c.stroke_width(4.0)
+    c.line_join(JOIN_MITER)
+    c.fill(0x7aa2ff)
+    c.save()
+    c.translate(560.0, 320.0)
+    c.rotate(0.3)
+    c.star(0.0, 0.0, 22.0, 52.0, 5, -PI * 0.5)
+    c.restore()
+
+    c.no_stroke()
+    c.blend_mode(BLEND_SCREEN)
+    c.fill_a(0xff3355, 0.9)
+    c.circle(300.0, 110.0, 44.0)
+    c.fill_a(0x33ff77, 0.9)
+    c.circle(340.0, 110.0, 44.0)
+    c.fill_a(0x3366ff, 0.9)
+    c.circle(320.0, 144.0, 44.0)
+    c.blend_mode(BLEND_NORMAL)
+
+    c.fill_a(0xffffff, 0.12)
+    c.round_rect(24.0, 24.0, 150.0, 40.0, 12.0)
+    for i in 0 to 12 {
+        c.fill(hsl((i as f64) / 12.0, 0.8, 0.6))
+        c.polygon(40.0 + (i as f64) * 11.0, 44.0, 5.0, 3 + i % 4, 0.0)
+    }
+
+    if not surface_save_ppm(&c.s, "still.ppm") {
+        return 1
+    }
+    return 0
+}

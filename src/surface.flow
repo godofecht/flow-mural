@@ -1,0 +1,176 @@
+# @module mural.surface
+# A Surface is a picture in memory: width * height pixels of 4 bytes each in the order red, green,
+# blue, alpha, row 0 at the top. Colour is premultiplied by alpha. Every drawing call in the
+# library ends in a Surface, so a window, a recorded frame and a test all see the same pixels.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
+    function memcpy(d: ptr<void>, s: ptr<void>, n: i64) -> ptr<void>
+    function fopen(path: string, mode: string) -> ptr<void>
+    function fclose(f: ptr<void>) -> i32
+    function fwrite(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+    function fread(p: ptr<void>, size: i64, n: i64, f: ptr<void>) -> i64
+    function fprintf(f: ptr<void>, fmt: string, ...) -> i32
+    function fscanf(f: ptr<void>, fmt: string, ...) -> i32
+    function fgetc(f: ptr<void>) -> i32
+}
+
+export struct Surface {
+    px: ptr<u8>,
+    w: i32,
+    h: i32
+}
+
+export function surface_new(w: i32, h: i32) -> Surface {
+    let p: ptr<u8> = calloc((w as i64) * (h as i64) * 4, 1) as ptr<u8>
+    return Surface { px: p, w: w, h: h }
+}
+
+export function surface_free(s: ptr<Surface>) -> void {
+    if s.px != null {
+        free(s.px as ptr<void>)
+    }
+    s.px = null
+    s.w = 0
+    s.h = 0
+}
+
+export function surface_bytes(s: ptr<Surface>) -> i64 {
+    return (s.w as i64) * (s.h as i64) * 4
+}
+
+# Fills the whole surface with one colour. Alpha 1 is opaque and alpha 0 clears to transparent.
+export function surface_clear(s: ptr<Surface>, color: i32, alpha: f64) -> void {
+    let a: i32 = (alpha * 255.0 + 0.5) as i32
+    let r: i32 = (((color >> 16) & 255) * a + 127) / 255
+    let g: i32 = (((color >> 8) & 255) * a + 127) / 255
+    let b: i32 = ((color & 255) * a + 127) / 255
+    let n: i32 = s.w * s.h
+    let p: ptr<u8> = s.px
+    for i in 0 to n {
+        let o: i32 = i * 4
+        p[o] = r as u8
+        p[o + 1] = g as u8
+        p[o + 2] = b as u8
+        p[o + 3] = a as u8
+    }
+}
+
+# Copies src into dst. Both must have the same size.
+export function surface_copy(dst: ptr<Surface>, src: ptr<Surface>) -> void {
+    if dst.w == src.w and dst.h == src.h {
+        memcpy(dst.px as ptr<void>, src.px as ptr<void>, surface_bytes(src))
+    }
+}
+
+# The pixel at x, y as 0xAARRGGBB with colour not premultiplied. Outside the surface it is 0.
+export function surface_get(s: ptr<Surface>, x: i32, y: i32) -> u32 {
+    if x < 0 or y < 0 or x >= s.w or y >= s.h {
+        return 0
+    }
+    let o: i32 = (y * s.w + x) * 4
+    let a: i32 = s.px[o + 3] as i32
+    if a == 0 {
+        return 0
+    }
+    let r: i32 = ((s.px[o] as i32) * 255 + a / 2) / a
+    let g: i32 = ((s.px[o + 1] as i32) * 255 + a / 2) / a
+    let b: i32 = ((s.px[o + 2] as i32) * 255 + a / 2) / a
+    return ((a << 24) | (r << 16) | (g << 8) | b) as u32
+}
+
+# Writes the surface over black as packed RGB, the format a window blit takes.
+export function surface_to_rgb(s: ptr<Surface>, out: ptr<u8>) -> void {
+    let n: i32 = s.w * s.h
+    let p: ptr<u8> = s.px
+    for i in 0 to n {
+        let o: i32 = i * 4
+        let d: i32 = i * 3
+        out[d] = p[o]
+        out[d + 1] = p[o + 1]
+        out[d + 2] = p[o + 2]
+    }
+}
+
+# Saves the surface over black as a binary PPM. Returns false when the file cannot be written.
+export function surface_save_ppm(s: ptr<Surface>, path: string) -> bool {
+    let f: ptr<void> = fopen(path, "wb")
+    if f == null {
+        return false
+    }
+    fprintf(f, "P6\n%d %d\n255\n", s.w, s.h)
+    let row: ptr<u8> = calloc((s.w * 3) as i64, 1) as ptr<u8>
+    for y in 0 to s.h {
+        for x in 0 to s.w {
+            let o: i32 = (y * s.w + x) * 4
+            row[x * 3] = s.px[o]
+            row[x * 3 + 1] = s.px[o + 1]
+            row[x * 3 + 2] = s.px[o + 2]
+        }
+        fwrite(row as ptr<void>, 1, (s.w * 3) as i64, f)
+    }
+    free(row as ptr<void>)
+    fclose(f)
+    return true
+}
+
+# Loads a binary PPM as an opaque surface. A surface of width 0 means the file could not be read.
+export function surface_load_ppm(path: string) -> Surface {
+    let f: ptr<void> = fopen(path, "rb")
+    if f == null {
+        return Surface { px: null, w: 0, h: 0 }
+    }
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut maxv: i32 = 0
+    let got: i32 = fscanf(f, "P6 %d %d %d", &w, &h, &maxv)
+    if got != 3 or w <= 0 or h <= 0 or maxv != 255 {
+        fclose(f)
+        return Surface { px: null, w: 0, h: 0 }
+    }
+    fgetc(f)
+    let mut s: Surface = surface_new(w, h)
+    let row: ptr<u8> = calloc((w * 3) as i64, 1) as ptr<u8>
+    for y in 0 to h {
+        fread(row as ptr<void>, 1, (w * 3) as i64, f)
+        for x in 0 to w {
+            let o: i32 = (y * w + x) * 4
+            s.px[o] = row[x * 3]
+            s.px[o + 1] = row[x * 3 + 1]
+            s.px[o + 2] = row[x * 3 + 2]
+            s.px[o + 3] = 255
+        }
+    }
+    free(row as ptr<void>)
+    fclose(f)
+    return s
+}
+
+# Counts the pixels where any channel differs by more than tolerance. Surfaces of different sizes
+# differ in every pixel of the larger one.
+export function surface_diff(a: ptr<Surface>, b: ptr<Surface>, tolerance: i32) -> i32 {
+    if a.w != b.w or a.h != b.h {
+        if a.w * a.h > b.w * b.h {
+            return a.w * a.h
+        }
+        return b.w * b.h
+    }
+    let mut count: i32 = 0
+    let n: i32 = a.w * a.h
+    for i in 0 to n {
+        let o: i32 = i * 4
+        let mut bad: bool = false
+        for k in 0 to 4 {
+            let d: i32 = (a.px[o + k] as i32) - (b.px[o + k] as i32)
+            if d > tolerance or d < -tolerance {
+                bad = true
+            }
+        }
+        if bad {
+            count = count + 1
+        }
+    }
+    return count
+}

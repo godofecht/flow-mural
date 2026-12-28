@@ -1,0 +1,318 @@
+# @module mural.stroke
+# Turns the centre line of a path into the outline of a stroke and adds it to a Raster. The
+# stroke is built from one box for each piece, a join at each corner and a cap at each open end.
+# Every part goes in with the same winding, so parts that overlap count once.
+#
+# The outline is built in the units of the path and then transformed, so a stroke under a
+# stretched transform is stretched with it.
+
+import .mat { Mat, mat_x, mat_y, mat_zoom }
+import .path { Path, path_first, path_last, path_move, path_line, path_clear }
+import .raster { Raster, raster_line }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function ceil(x: f64) -> f64
+    function acos(x: f64) -> f64
+    function atan2(y: f64, x: f64) -> f64
+    function fmod(x: f64, y: f64) -> f64
+}
+
+export const CAP_BUTT: i32 = 0
+export const CAP_ROUND: i32 = 1
+export const CAP_SQUARE: i32 = 2
+
+export const JOIN_MITER: i32 = 0
+export const JOIN_ROUND: i32 = 1
+export const JOIN_BEVEL: i32 = 2
+
+export struct StrokeStyle {
+    width: f64,
+    cap: i32,
+    join: i32,
+    miter: f64
+}
+
+function emit3(r: ptr<Raster>, m: Mat, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> void {
+    let x0: f64 = mat_x(m, ax, ay)
+    let y0: f64 = mat_y(m, ax, ay)
+    let x1: f64 = mat_x(m, bx, by)
+    let y1: f64 = mat_y(m, bx, by)
+    let x2: f64 = mat_x(m, cx, cy)
+    let y2: f64 = mat_y(m, cx, cy)
+    let area: f64 = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    if area >= 0.0 {
+        raster_line(r, x0, y0, x1, y1)
+        raster_line(r, x1, y1, x2, y2)
+        raster_line(r, x2, y2, x0, y0)
+    } else {
+        raster_line(r, x0, y0, x2, y2)
+        raster_line(r, x2, y2, x1, y1)
+        raster_line(r, x1, y1, x0, y0)
+    }
+}
+
+function emit4(r: ptr<Raster>, m: Mat, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> void {
+    let x0: f64 = mat_x(m, ax, ay)
+    let y0: f64 = mat_y(m, ax, ay)
+    let x1: f64 = mat_x(m, bx, by)
+    let y1: f64 = mat_y(m, bx, by)
+    let x2: f64 = mat_x(m, cx, cy)
+    let y2: f64 = mat_y(m, cx, cy)
+    let x3: f64 = mat_x(m, dx, dy)
+    let y3: f64 = mat_y(m, dx, dy)
+    let area: f64 = (x2 - x0) * (y3 - y1) - (x3 - x1) * (y2 - y0)
+    if area >= 0.0 {
+        raster_line(r, x0, y0, x1, y1)
+        raster_line(r, x1, y1, x2, y2)
+        raster_line(r, x2, y2, x3, y3)
+        raster_line(r, x3, y3, x0, y0)
+    } else {
+        raster_line(r, x0, y0, x3, y3)
+        raster_line(r, x3, y3, x2, y2)
+        raster_line(r, x2, y2, x1, y1)
+        raster_line(r, x1, y1, x0, y0)
+    }
+}
+
+# A wedge of a disc with centre c, from angle a0 through `sweep` radians.
+function fan(r: ptr<Raster>, m: Mat, cx: f64, cy: f64, rad: f64, a0: f64, sweep: f64, zoom: f64) -> void {
+    let dev: f64 = rad * zoom
+    let mut step: f64 = 1.5
+    if dev > 0.1 {
+        step = 2.0 * acos(1.0 - 0.1 / dev)
+    }
+    let mut mag: f64 = sweep
+    if mag < 0.0 {
+        mag = -mag
+    }
+    let mut n: i32 = ceil(mag / step) as i32
+    if n < 1 {
+        n = 1
+    }
+    if n > 256 {
+        n = 256
+    }
+    let mut px: f64 = cx + rad * cos(a0)
+    let mut py: f64 = cy + rad * sin(a0)
+    for i in 1 to (n + 1) {
+        let a: f64 = a0 + sweep * (i as f64) / (n as f64)
+        let qx: f64 = cx + rad * cos(a)
+        let qy: f64 = cy + rad * sin(a)
+        emit3(r, m, cx, cy, px, py, qx, qy)
+        px = qx
+        py = qy
+    }
+}
+
+function join_at(r: ptr<Raster>, m: Mat, px: f64, py: f64, d0x: f64, d0y: f64, d1x: f64, d1y: f64, hw: f64, st: ptr<StrokeStyle>, zoom: f64) -> void {
+    let cross: f64 = d0x * d1y - d0y * d1x
+    let dot: f64 = d0x * d1x + d0y * d1y
+    let mut side: f64 = 1.0
+    if cross > 0.0 {
+        side = -1.0
+    }
+    let n0x: f64 = -d0y * hw * side
+    let n0y: f64 = d0x * hw * side
+    let n1x: f64 = -d1y * hw * side
+    let n1y: f64 = d1x * hw * side
+    let gx: f64 = n1x - n0x
+    let gy: f64 = n1y - n0y
+    if (gx * gx + gy * gy) * zoom * zoom < 0.0004 {
+        return
+    }
+    if st.join == JOIN_ROUND {
+        let a0: f64 = atan2(n0y, n0x)
+        let mut sweep: f64 = atan2(n1y, n1x) - a0
+        if sweep > 3.141592653589793 {
+            sweep = sweep - 6.283185307179586
+        }
+        if sweep < -3.141592653589793 {
+            sweep = sweep + 6.283185307179586
+        }
+        fan(r, m, px, py, hw, a0, sweep, zoom)
+        return
+    }
+    if st.join == JOIN_MITER and 1.0 + dot > 0.000001 {
+        let ratio: f64 = sqrt(2.0 / (1.0 + dot))
+        if ratio <= st.miter {
+            let k: f64 = 1.0 / (1.0 + dot)
+            emit4(r, m, px, py, px + n0x, py + n0y, px + (n0x + n1x) * k, py + (n0y + n1y) * k, px + n1x, py + n1y)
+            return
+        }
+    }
+    emit3(r, m, px, py, px + n0x, py + n0y, px + n1x, py + n1y)
+}
+
+function stroke_contour(r: ptr<Raster>, m: Mat, xs: ptr<f64>, ys: ptr<f64>, count: i32, closed: bool, st: ptr<StrokeStyle>, zoom: f64) -> void {
+    let hw: f64 = st.width * 0.5
+    let half_turn: f64 = 3.141592653589793
+    if count == 1 {
+        if st.cap == CAP_ROUND {
+            fan(r, m, xs[0], ys[0], hw, 0.0, 2.0 * half_turn, zoom)
+        } elif st.cap == CAP_SQUARE {
+            emit4(r, m, xs[0] - hw, ys[0] - hw, xs[0] + hw, ys[0] - hw, xs[0] + hw, ys[0] + hw, xs[0] - hw, ys[0] + hw)
+        }
+        return
+    }
+    let mut segs: i32 = count - 1
+    if closed {
+        segs = count
+    }
+    let dx: ptr<f64> = calloc((segs + 1) as i64, 8) as ptr<f64>
+    let dy: ptr<f64> = calloc((segs + 1) as i64, 8) as ptr<f64>
+    for i in 0 to segs {
+        let j: i32 = (i + 1) % count
+        let ex: f64 = xs[j] - xs[i]
+        let ey: f64 = ys[j] - ys[i]
+        let len: f64 = sqrt(ex * ex + ey * ey)
+        dx[i] = ex / len
+        dy[i] = ey / len
+        let nx: f64 = -dy[i] * hw
+        let ny: f64 = dx[i] * hw
+        emit4(r, m, xs[i] + nx, ys[i] + ny, xs[j] + nx, ys[j] + ny, xs[j] - nx, ys[j] - ny, xs[i] - nx, ys[i] - ny)
+    }
+    if closed {
+        for i in 0 to count {
+            let prev: i32 = (i + segs - 1) % segs
+            join_at(r, m, xs[i], ys[i], dx[prev], dy[prev], dx[i], dy[i], hw, st, zoom)
+        }
+    } else {
+        for i in 1 to segs {
+            join_at(r, m, xs[i], ys[i], dx[i - 1], dy[i - 1], dx[i], dy[i], hw, st, zoom)
+        }
+        let last: i32 = count - 1
+        let e: i32 = segs - 1
+        if st.cap == CAP_ROUND {
+            fan(r, m, xs[0], ys[0], hw, atan2(dx[0], -dy[0]), half_turn, zoom)
+            fan(r, m, xs[last], ys[last], hw, atan2(-dx[e], dy[e]), half_turn, zoom)
+        } elif st.cap == CAP_SQUARE {
+            let ax: f64 = -dy[0] * hw
+            let ay: f64 = dx[0] * hw
+            emit4(r, m, xs[0] + ax, ys[0] + ay, xs[0] - ax, ys[0] - ay, xs[0] - ax - dx[0] * hw, ys[0] - ay - dy[0] * hw, xs[0] + ax - dx[0] * hw, ys[0] + ay - dy[0] * hw)
+            let bx: f64 = -dy[e] * hw
+            let by: f64 = dx[e] * hw
+            emit4(r, m, xs[last] + bx, ys[last] + by, xs[last] - bx, ys[last] - by, xs[last] - bx + dx[e] * hw, ys[last] - by + dy[e] * hw, xs[last] + bx + dx[e] * hw, ys[last] + by + dy[e] * hw)
+        }
+    }
+    free(dx as ptr<void>)
+    free(dy as ptr<void>)
+}
+
+# Adds the outline of the stroked path to the raster, transformed by m.
+export function stroke_path(p: ptr<Path>, m: Mat, st: ptr<StrokeStyle>, r: ptr<Raster>) -> void {
+    if st.width <= 0.0 {
+        return
+    }
+    let zoom: f64 = mat_zoom(m)
+    for c in 0 to p.nc {
+        let a: i32 = path_first(p, c)
+        let b: i32 = path_last(p, c)
+        if b <= a {
+            continue
+        }
+        let xs: ptr<f64> = calloc((b - a) as i64, 8) as ptr<f64>
+        let ys: ptr<f64> = calloc((b - a) as i64, 8) as ptr<f64>
+        let mut count: i32 = 0
+        for k in a to b {
+            let mut same: bool = false
+            if count > 0 {
+                let ex: f64 = p.x[k] - xs[count - 1]
+                let ey: f64 = p.y[k] - ys[count - 1]
+                same = ex * ex + ey * ey < 0.000000000001
+            }
+            if not same {
+                xs[count] = p.x[k]
+                ys[count] = p.y[k]
+                count = count + 1
+            }
+        }
+        let mut closed: bool = p.closed[c] != 0
+        if closed and count > 1 {
+            let fx: f64 = xs[0] - xs[count - 1]
+            let fy: f64 = ys[0] - ys[count - 1]
+            if fx * fx + fy * fy < 0.000000000001 {
+                count = count - 1
+            }
+        }
+        if count < 3 {
+            closed = false
+        }
+        stroke_contour(r, m, xs, ys, count, closed, st, zoom)
+        free(xs as ptr<void>)
+        free(ys as ptr<void>)
+    }
+}
+
+# Cuts src into dashes and writes them to out as open contours. pattern holds np lengths that
+# alternate drawn and skipped, and offset shifts where the pattern starts.
+export function dash_path(src: ptr<Path>, out: ptr<Path>, pattern: ptr<f64>, np: i32, offset: f64) -> void {
+    path_clear(out)
+    let mut total: f64 = 0.0
+    for i in 0 to np {
+        total = total + pattern[i]
+    }
+    if np <= 0 or total <= 0.0 {
+        return
+    }
+    for c in 0 to src.nc {
+        let a: i32 = path_first(src, c)
+        let b: i32 = path_last(src, c)
+        let mut pieces: i32 = b - a - 1
+        if src.closed[c] != 0 {
+            pieces = b - a
+        }
+        let mut pos: f64 = fmod(offset, total)
+        if pos < 0.0 {
+            pos = pos + total
+        }
+        let mut idx: i32 = 0
+        while pos >= pattern[idx] {
+            pos = pos - pattern[idx]
+            idx = (idx + 1) % np
+        }
+        let mut left: f64 = pattern[idx] - pos
+        let mut on: bool = idx % 2 == 0
+        if on {
+            path_move(out, src.x[a], src.y[a])
+        }
+        for s in 0 to pieces {
+            let i0: i32 = a + s
+            let mut i1: i32 = a + s + 1
+            if i1 >= b {
+                i1 = a
+            }
+            let ex: f64 = src.x[i1] - src.x[i0]
+            let ey: f64 = src.y[i1] - src.y[i0]
+            let len: f64 = sqrt(ex * ex + ey * ey)
+            let mut done: f64 = 0.0
+            while len - done > left {
+                done = done + left
+                let t: f64 = done / len
+                let qx: f64 = src.x[i0] + ex * t
+                let qy: f64 = src.y[i0] + ey * t
+                if on {
+                    path_line(out, qx, qy)
+                    out.open = false
+                } else {
+                    path_move(out, qx, qy)
+                }
+                on = not on
+                idx = (idx + 1) % np
+                left = pattern[idx]
+                if left <= 0.0 {
+                    left = 0.000001
+                }
+            }
+            left = left - (len - done)
+            if on {
+                path_line(out, src.x[i1], src.y[i1])
+            }
+        }
+        out.open = false
+    }
+}

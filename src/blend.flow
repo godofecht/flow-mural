@@ -1,0 +1,231 @@
+# @module mural.blend
+# Puts a row of paint onto a row of the surface. The paint arrives premultiplied with a coverage
+# for each pixel. BLEND_NORMAL draws over what is there. The other modes follow the W3C
+# compositing formulas, so they match a browser canvas and a design tool.
+
+extern {
+    function sqrt(x: f64) -> f64
+}
+
+export const BLEND_NORMAL: i32 = 0
+export const BLEND_ADD: i32 = 1
+export const BLEND_MULTIPLY: i32 = 2
+export const BLEND_SCREEN: i32 = 3
+export const BLEND_OVERLAY: i32 = 4
+export const BLEND_DARKEN: i32 = 5
+export const BLEND_LIGHTEN: i32 = 6
+export const BLEND_COLOR_DODGE: i32 = 7
+export const BLEND_COLOR_BURN: i32 = 8
+export const BLEND_HARD_LIGHT: i32 = 9
+export const BLEND_SOFT_LIGHT: i32 = 10
+export const BLEND_DIFFERENCE: i32 = 11
+export const BLEND_EXCLUSION: i32 = 12
+# Removes what is there where the shape is drawn.
+export const BLEND_ERASE: i32 = 13
+# Draws behind what is there.
+export const BLEND_BEHIND: i32 = 14
+# Draws only where something is there already.
+export const BLEND_ATOP: i32 = 15
+export const BLEND_XOR: i32 = 16
+
+function blend_channel(mode: i32, cb: f64, cs: f64) -> f64 {
+    if mode == BLEND_MULTIPLY {
+        return cb * cs
+    }
+    if mode == BLEND_SCREEN {
+        return cb + cs - cb * cs
+    }
+    if mode == BLEND_OVERLAY {
+        if cb <= 0.5 {
+            return 2.0 * cb * cs
+        }
+        return 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)
+    }
+    if mode == BLEND_DARKEN {
+        if cb < cs {
+            return cb
+        }
+        return cs
+    }
+    if mode == BLEND_LIGHTEN {
+        if cb > cs {
+            return cb
+        }
+        return cs
+    }
+    if mode == BLEND_COLOR_DODGE {
+        if cb <= 0.0 {
+            return 0.0
+        }
+        if cs >= 1.0 {
+            return 1.0
+        }
+        let v: f64 = cb / (1.0 - cs)
+        if v > 1.0 {
+            return 1.0
+        }
+        return v
+    }
+    if mode == BLEND_COLOR_BURN {
+        if cb >= 1.0 {
+            return 1.0
+        }
+        if cs <= 0.0 {
+            return 0.0
+        }
+        let v2: f64 = 1.0 - (1.0 - cb) / cs
+        if v2 < 0.0 {
+            return 0.0
+        }
+        return v2
+    }
+    if mode == BLEND_HARD_LIGHT {
+        if cs <= 0.5 {
+            return 2.0 * cb * cs
+        }
+        return 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)
+    }
+    if mode == BLEND_SOFT_LIGHT {
+        if cs <= 0.5 {
+            return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
+        }
+        let mut d: f64 = sqrt(cb)
+        if cb <= 0.25 {
+            d = ((16.0 * cb - 12.0) * cb + 4.0) * cb
+        }
+        return cb + (2.0 * cs - 1.0) * (d - cb)
+    }
+    if mode == BLEND_DIFFERENCE {
+        if cb > cs {
+            return cb - cs
+        }
+        return cs - cb
+    }
+    if mode == BLEND_EXCLUSION {
+        return cb + cs - 2.0 * cb * cs
+    }
+    return cs
+}
+
+function to_byte(v: f64) -> u8 {
+    if v <= 0.0 {
+        return 0
+    }
+    if v >= 1.0 {
+        return 255
+    }
+    return (v * 255.0 + 0.5) as u8
+}
+
+# Blends n pixels. dst points at the first destination pixel, src at four numbers per pixel and
+# cov at one coverage per pixel. alpha scales the whole row. mask is null or one byte per pixel.
+export function blend_span(dst: ptr<u8>, src: ptr<f64>, cov: ptr<f64>, n: i32, alpha: f64, mode: i32, mask: ptr<u8>) -> void {
+    let inv: f64 = 1.0 / 255.0
+    for i in 0 to n {
+        let mut c: f64 = cov[i] * alpha
+        if mask != null {
+            c = c * (mask[i] as f64) * inv
+        }
+        if c < 0.002 {
+            continue
+        }
+        let o: i32 = i * 4
+        let sr: f64 = src[o] * c
+        let sg: f64 = src[o + 1] * c
+        let sb: f64 = src[o + 2] * c
+        let sa: f64 = src[o + 3] * c
+        if mode == BLEND_NORMAL and sa >= 0.999 {
+            dst[o] = to_byte(sr)
+            dst[o + 1] = to_byte(sg)
+            dst[o + 2] = to_byte(sb)
+            dst[o + 3] = 255
+            continue
+        }
+        let dr: f64 = (dst[o] as f64) * inv
+        let dg: f64 = (dst[o + 1] as f64) * inv
+        let db: f64 = (dst[o + 2] as f64) * inv
+        let da: f64 = (dst[o + 3] as f64) * inv
+        let mut rr: f64 = 0.0
+        let mut rg: f64 = 0.0
+        let mut rb: f64 = 0.0
+        let mut ra: f64 = 0.0
+        if mode == BLEND_NORMAL {
+            let k: f64 = 1.0 - sa
+            rr = sr + dr * k
+            rg = sg + dg * k
+            rb = sb + db * k
+            ra = sa + da * k
+        } elif mode == BLEND_ADD {
+            rr = sr + dr
+            rg = sg + dg
+            rb = sb + db
+            ra = sa + da
+        } elif mode == BLEND_ERASE {
+            let k2: f64 = 1.0 - sa
+            rr = dr * k2
+            rg = dg * k2
+            rb = db * k2
+            ra = da * k2
+        } elif mode == BLEND_BEHIND {
+            let k3: f64 = 1.0 - da
+            rr = dr + sr * k3
+            rg = dg + sg * k3
+            rb = db + sb * k3
+            ra = da + sa * k3
+        } elif mode == BLEND_ATOP {
+            let k4: f64 = 1.0 - sa
+            rr = sr * da + dr * k4
+            rg = sg * da + dg * k4
+            rb = sb * da + db * k4
+            ra = da
+        } elif mode == BLEND_XOR {
+            let ks: f64 = 1.0 - da
+            let kd: f64 = 1.0 - sa
+            rr = sr * ks + dr * kd
+            rg = sg * ks + dg * kd
+            rb = sb * ks + db * kd
+            ra = sa * ks + da * kd
+        } else {
+            # Separable modes. The mixed colour applies where source and backdrop overlap.
+            let both: f64 = sa * da
+            let ks2: f64 = 1.0 - da
+            let kd2: f64 = 1.0 - sa
+            let mut ur: f64 = 0.0
+            let mut ug: f64 = 0.0
+            let mut ub: f64 = 0.0
+            if sa > 0.0 {
+                ur = sr / sa
+                ug = sg / sa
+                ub = sb / sa
+            }
+            let mut br: f64 = 0.0
+            let mut bg: f64 = 0.0
+            let mut bb: f64 = 0.0
+            if da > 0.0 {
+                br = dr / da
+                bg = dg / da
+                bb = db / da
+            }
+            rr = sr * ks2 + dr * kd2 + both * blend_channel(mode, br, ur)
+            rg = sg * ks2 + dg * kd2 + both * blend_channel(mode, bg, ug)
+            rb = sb * ks2 + db * kd2 + both * blend_channel(mode, bb, ub)
+            ra = sa + da - both
+        }
+        if ra > 1.0 {
+            ra = 1.0
+        }
+        if rr > ra {
+            rr = ra
+        }
+        if rg > ra {
+            rg = ra
+        }
+        if rb > ra {
+            rb = ra
+        }
+        dst[o] = to_byte(rr)
+        dst[o + 1] = to_byte(rg)
+        dst[o + 2] = to_byte(rb)
+        dst[o + 3] = to_byte(ra)
+    }
+}
