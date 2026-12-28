@@ -6,6 +6,8 @@
 import .canvas { Canvas, canvas_scratch }
 
 extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
     function memcpy(d: ptr<void>, s: ptr<void>, n: i64) -> ptr<void>
     function sin(x: f64) -> f64
     function cos(x: f64) -> f64
@@ -13,89 +15,245 @@ extern {
 }
 
 function box_h(src: ptr<u8>, dst: ptr<u8>, w: i32, h: i32, r: i32) -> void {
-    let win: i32 = 2 * r + 1
+    # A multiply and a shift stand in for the divide by the window size, which is far slower.
+    let mul: i32 = 65536 / (2 * r + 1)
+    let last: i32 = (w - 1) * 4
     for y in 0 to h {
-        let row: i32 = y * w * 4
-        for ch in 0 to 4 {
-            let mut sum: i32 = 0
-            for k in (0 - r) to (r + 1) {
-                let mut x0: i32 = k
-                if x0 < 0 {
-                    x0 = 0
-                }
-                if x0 > w - 1 {
-                    x0 = w - 1
-                }
-                sum = sum + (src[row + x0 * 4 + ch] as i32)
+        let s: ptr<u8> = &src[y * w * 4]
+        let d: ptr<u8> = &dst[y * w * 4]
+        let mut s0: i32 = 0
+        let mut s1: i32 = 0
+        let mut s2: i32 = 0
+        let mut s3: i32 = 0
+        let mut k: i32 = 0 - r
+        while k <= r {
+            let mut x0: i32 = k * 4
+            if x0 < 0 {
+                x0 = 0
             }
-            for x in 0 to w {
-                dst[row + x * 4 + ch] = ((sum + r) / win) as u8
-                let mut xo: i32 = x - r
-                if xo < 0 {
-                    xo = 0
-                }
-                let mut xi: i32 = x + r + 1
-                if xi > w - 1 {
-                    xi = w - 1
-                }
-                sum = sum + (src[row + xi * 4 + ch] as i32) - (src[row + xo * 4 + ch] as i32)
+            if x0 > last {
+                x0 = last
             }
+            s0 = s0 + (s[x0] as i32)
+            s1 = s1 + (s[x0 + 1] as i32)
+            s2 = s2 + (s[x0 + 2] as i32)
+            s3 = s3 + (s[x0 + 3] as i32)
+            k = k + 1
+        }
+        let mut x: i32 = 0
+        while x <= last {
+            d[x] = ((s0 * mul + 32768) >> 16) as u8
+            d[x + 1] = ((s1 * mul + 32768) >> 16) as u8
+            d[x + 2] = ((s2 * mul + 32768) >> 16) as u8
+            d[x + 3] = ((s3 * mul + 32768) >> 16) as u8
+            let mut xo: i32 = x - r * 4
+            if xo < 0 {
+                xo = 0
+            }
+            let mut xi: i32 = x + (r + 1) * 4
+            if xi > last {
+                xi = last
+            }
+            s0 = s0 + (s[xi] as i32) - (s[xo] as i32)
+            s1 = s1 + (s[xi + 1] as i32) - (s[xo + 1] as i32)
+            s2 = s2 + (s[xi + 2] as i32) - (s[xo + 2] as i32)
+            s3 = s3 + (s[xi + 3] as i32) - (s[xo + 3] as i32)
+            x = x + 4
         }
     }
 }
 
-function box_v(src: ptr<u8>, dst: ptr<u8>, w: i32, h: i32, r: i32) -> void {
-    let win: i32 = 2 * r + 1
+# The vertical pass keeps one running sum for each column and walks the picture row by row.
+function box_v(src: ptr<u8>, dst: ptr<u8>, w: i32, h: i32, r: i32, sums: ptr<i32>) -> void {
+    let mul: i32 = 65536 / (2 * r + 1)
     let stride: i32 = w * 4
-    for x in 0 to w {
-        for ch in 0 to 4 {
-            let col: i32 = x * 4 + ch
-            let mut sum: i32 = 0
-            for k in (0 - r) to (r + 1) {
-                let mut y0: i32 = k
-                if y0 < 0 {
-                    y0 = 0
-                }
-                if y0 > h - 1 {
-                    y0 = h - 1
-                }
-                sum = sum + (src[y0 * stride + col] as i32)
-            }
-            for y in 0 to h {
-                dst[y * stride + col] = ((sum + r) / win) as u8
-                let mut yo: i32 = y - r
-                if yo < 0 {
-                    yo = 0
-                }
-                let mut yi: i32 = y + r + 1
-                if yi > h - 1 {
-                    yi = h - 1
-                }
-                sum = sum + (src[yi * stride + col] as i32) - (src[yo * stride + col] as i32)
-            }
+    for i in 0 to stride {
+        sums[i] = 0
+    }
+    for k in (0 - r) to (r + 1) {
+        let mut y0: i32 = k
+        if y0 < 0 {
+            y0 = 0
+        }
+        if y0 > h - 1 {
+            y0 = h - 1
+        }
+        let row: i32 = y0 * stride
+        for i in 0 to stride {
+            sums[i] = sums[i] + (src[row + i] as i32)
+        }
+    }
+    for y in 0 to h {
+        let out: i32 = y * stride
+        let mut yo: i32 = y - r
+        if yo < 0 {
+            yo = 0
+        }
+        let mut yi: i32 = y + r + 1
+        if yi > h - 1 {
+            yi = h - 1
+        }
+        let sub: i32 = yo * stride
+        let add: i32 = yi * stride
+        for i in 0 to stride {
+            let v: i32 = sums[i]
+            dst[out + i] = ((v * mul + 32768) >> 16) as u8
+            sums[i] = v + (src[add + i] as i32) - (src[sub + i] as i32)
         }
     }
 }
 
 # Three box passes come close to a Gaussian blur. px is the picture and tmp a spare of equal size.
 function blur_pixels(px: ptr<u8>, tmp: ptr<u8>, w: i32, h: i32, sigma: f64) -> void {
-    let mut r: i32 = (sigma + 0.0) as i32
+    let mut r: i32 = sigma as i32
     if r < 1 {
         r = 1
     }
+    let sums: ptr<i32> = calloc((w * 4) as i64, 4) as ptr<i32>
     for pass in 0 to 3 {
         box_h(px, tmp, w, h, r)
-        box_v(tmp, px, w, h, r)
+        box_v(tmp, px, w, h, r, sums)
+    }
+    free(sums as ptr<void>)
+}
+
+# Writes the picture at 1/f of its size into small, each pixel the average of f by f pixels.
+function shrink(px: ptr<u8>, small: ptr<u8>, w: i32, h: i32, f: i32) -> void {
+    let qw: i32 = w / f
+    let qh: i32 = h / f
+    let amul: i32 = 65536 / (f * f)
+    for y in 0 to qh {
+        for x in 0 to qw {
+            let mut r: i32 = 0
+            let mut g: i32 = 0
+            let mut b: i32 = 0
+            let mut a: i32 = 0
+            let mut o: i32 = (y * f * w + x * f) * 4
+            let mut j: i32 = 0
+            while j < f {
+                let mut q: i32 = o
+                let end: i32 = o + f * 4
+                while q < end {
+                    r = r + (px[q] as i32)
+                    g = g + (px[q + 1] as i32)
+                    b = b + (px[q + 2] as i32)
+                    a = a + (px[q + 3] as i32)
+                    q = q + 4
+                }
+                o = o + w * 4
+                j = j + 1
+            }
+            let d: i32 = (y * qw + x) * 4
+            small[d] = ((r * amul + 32768) >> 16) as u8
+            small[d + 1] = ((g * amul + 32768) >> 16) as u8
+            small[d + 2] = ((b * amul + 32768) >> 16) as u8
+            small[d + 3] = ((a * amul + 32768) >> 16) as u8
+        }
     }
 }
 
-# Blurs the whole picture. radius is how far the blur reaches, in points.
+# Reads small, a picture of qw by qh pixels, back at full size with smooth steps. With gain 0 it
+# replaces the picture, all four channels. With a gain it adds gain / 256 of the colour.
+function grow(px: ptr<u8>, small: ptr<u8>, w: i32, h: i32, qw: i32, qh: i32, f: i32, gain: i32) -> void {
+    let inv: f64 = 1.0 / (f as f64)
+    # For each column: the two source columns and the weight of the second, worked out once.
+    let cols: ptr<i32> = calloc((w * 3) as i64, 4) as ptr<i32>
+    for x in 0 to w {
+        let fx: f64 = ((x as f64) + 0.5) * inv - 0.5
+        let mut x0: i32 = floor(fx) as i32
+        let tx: i32 = ((fx - (x0 as f64)) * 256.0) as i32
+        let mut x1: i32 = x0 + 1
+        if x0 < 0 {
+            x0 = 0
+        }
+        if x0 > qw - 1 {
+            x0 = qw - 1
+        }
+        if x1 > qw - 1 {
+            x1 = qw - 1
+        }
+        cols[x * 3] = x0 * 4
+        cols[x * 3 + 1] = x1 * 4
+        cols[x * 3 + 2] = tx
+    }
+    for y in 0 to h {
+        let fy: f64 = ((y as f64) + 0.5) * inv - 0.5
+        let mut y0: i32 = floor(fy) as i32
+        let ty: i32 = ((fy - (y0 as f64)) * 256.0) as i32
+        let mut y1: i32 = y0 + 1
+        if y0 < 0 {
+            y0 = 0
+        }
+        if y0 > qh - 1 {
+            y0 = qh - 1
+        }
+        if y1 > qh - 1 {
+            y1 = qh - 1
+        }
+        let top: ptr<u8> = &small[y0 * qw * 4]
+        let bot: ptr<u8> = &small[y1 * qw * 4]
+        let out: ptr<u8> = &px[y * w * 4]
+        let sy: i32 = 256 - ty
+        for x in 0 to w {
+            let c0: i32 = cols[x * 3]
+            let c1: i32 = cols[x * 3 + 1]
+            let tx: i32 = cols[x * 3 + 2]
+            let sx: i32 = 256 - tx
+            let o: i32 = x * 4
+            let r: i32 = (((top[c0] as i32) * sx + (top[c1] as i32) * tx) * sy + ((bot[c0] as i32) * sx + (bot[c1] as i32) * tx) * ty + 32768) >> 16
+            let g: i32 = (((top[c0 + 1] as i32) * sx + (top[c1 + 1] as i32) * tx) * sy + ((bot[c0 + 1] as i32) * sx + (bot[c1 + 1] as i32) * tx) * ty + 32768) >> 16
+            let b: i32 = (((top[c0 + 2] as i32) * sx + (top[c1 + 2] as i32) * tx) * sy + ((bot[c0 + 2] as i32) * sx + (bot[c1 + 2] as i32) * tx) * ty + 32768) >> 16
+            if gain == 0 {
+                let a: i32 = (((top[c0 + 3] as i32) * sx + (top[c1 + 3] as i32) * tx) * sy + ((bot[c0 + 3] as i32) * sx + (bot[c1 + 3] as i32) * tx) * ty + 32768) >> 16
+                out[o] = r as u8
+                out[o + 1] = g as u8
+                out[o + 2] = b as u8
+                out[o + 3] = a as u8
+            } else {
+                let mut r2: i32 = (out[o] as i32) + ((r * gain) >> 8)
+                let mut g2: i32 = (out[o + 1] as i32) + ((g * gain) >> 8)
+                let mut b2: i32 = (out[o + 2] as i32) + ((b * gain) >> 8)
+                if r2 > 255 {
+                    r2 = 255
+                }
+                if g2 > 255 {
+                    g2 = 255
+                }
+                if b2 > 255 {
+                    b2 = 255
+                }
+                out[o] = r2 as u8
+                out[o + 1] = g2 as u8
+                out[o + 2] = b2 as u8
+            }
+        }
+    }
+    free(cols as ptr<void>)
+}
+
+# Blurs the whole picture. radius is how far the blur reaches, in points. A wide blur is worked
+# out on a smaller copy, which looks the same and takes a fraction of the time.
 export function blur(c: ptr<Canvas>, radius: f64) -> void {
     let sigma: f64 = radius * c.scale * 0.5
     if sigma < 0.5 {
         return
     }
-    blur_pixels(c.s.px, canvas_scratch(c, 0), c.s.w, c.s.h, sigma)
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let mut f: i32 = 1
+    if sigma >= 12.0 {
+        f = 4
+    } elif sigma >= 4.0 {
+        f = 2
+    }
+    if f == 1 or w / f < 2 or h / f < 2 {
+        blur_pixels(c.s.px, canvas_scratch(c, 0), w, h, sigma)
+        return
+    }
+    let small: ptr<u8> = canvas_scratch(c, 0)
+    shrink(c.s.px, small, w, h, f)
+    blur_pixels(small, canvas_scratch(c, 1), w / f, h / f, sigma / (f as f64))
+    grow(c.s.px, small, w, h, w / f, h / f, f, 0)
 }
 
 # Makes bright parts glow. Pixels brighter than `threshold` (0 to 1) spread light over `radius`
@@ -150,48 +308,11 @@ export function bloom(c: ptr<Canvas>, threshold: f64, intensity: f64, radius: f6
         }
     }
     blur_pixels(small, tmp, qw, qh, radius * c.scale * 0.125)
-    let gain: i32 = (intensity * 256.0) as i32
-    for y in 0 to h {
-        let fy: f64 = ((y as f64) + 0.5) * 0.25 - 0.5
-        let mut y0: i32 = floor(fy) as i32
-        let ty: i32 = ((fy - (y0 as f64)) * 256.0) as i32
-        let mut y1: i32 = y0 + 1
-        if y0 < 0 {
-            y0 = 0
-        }
-        if y1 > qh - 1 {
-            y1 = qh - 1
-        }
-        if y0 > qh - 1 {
-            y0 = qh - 1
-        }
-        for x in 0 to w {
-            let fx: f64 = ((x as f64) + 0.5) * 0.25 - 0.5
-            let mut x0: i32 = floor(fx) as i32
-            let tx: i32 = ((fx - (x0 as f64)) * 256.0) as i32
-            let mut x1: i32 = x0 + 1
-            if x0 < 0 {
-                x0 = 0
-            }
-            if x1 > qw - 1 {
-                x1 = qw - 1
-            }
-            if x0 > qw - 1 {
-                x0 = qw - 1
-            }
-            let o: i32 = (y * w + x) * 4
-            for ch in 0 to 3 {
-                let a: i32 = (small[(y0 * qw + x0) * 4 + ch] as i32) * (256 - tx) + (small[(y0 * qw + x1) * 4 + ch] as i32) * tx
-                let b2: i32 = (small[(y1 * qw + x0) * 4 + ch] as i32) * (256 - tx) + (small[(y1 * qw + x1) * 4 + ch] as i32) * tx
-                let glow: i32 = (a * (256 - ty) + b2 * ty) >> 16
-                let mut v: i32 = (px[o + ch] as i32) + ((glow * gain) >> 8)
-                if v > 255 {
-                    v = 255
-                }
-                px[o + ch] = v as u8
-            }
-        }
+    let mut gain: i32 = (intensity * 256.0) as i32
+    if gain < 1 {
+        gain = 1
     }
+    grow(px, small, w, h, qw, qh, 4, gain)
 }
 
 # Redraws the picture into itself, scaled by `zoom` and turned by `angle` around the middle and

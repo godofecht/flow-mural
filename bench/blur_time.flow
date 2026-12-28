@@ -1,0 +1,33 @@
+# Times the blur alone at three radii. Run: flow run bench/blur_time.flow
+import mural.sketch { Sketch, sketch_new }
+import mural.canvas { Canvas, background, fill, no_stroke }
+import mural.shapes { circle }
+import mural.fx { blur, bloom }
+
+extern {
+    function clock() -> i64
+    function printf(fmt: string, ...) -> i32
+}
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_new(640, 400, 2.0)
+    let c: ptr<Canvas> = &s.c
+    c.background(0x0b0d12)
+    c.no_stroke()
+    c.fill(0xffd166)
+    c.circle(320.0, 200.0, 90.0)
+    let radii: array<f64, 4> = [2.0, 6.0, 14.0, 40.0]
+    for k in 0 to 4 {
+        let t0: i64 = clock()
+        for i in 0 to 20 {
+            c.blur(radii[k])
+        }
+        printf("blur %5.1f pt   %6.2f ms\n", radii[k], ((clock() - t0) as f64) / 1000.0 / 20.0)
+    }
+    let t1: i64 = clock()
+    for i in 0 to 20 {
+        c.bloom(0.5, 1.0, 24.0)
+    }
+    printf("bloom          %6.2f ms\n", ((clock() - t1) as f64) / 1000.0 / 20.0)
+    return 0
+}
