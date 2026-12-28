@@ -1,0 +1,136 @@
+# @module mural.sketch
+# A window with a canvas and a frame loop. A sketch is a `main` that opens a Sketch and draws
+# while `frame` returns true:
+#
+#     let mut s: Sketch = sketch_open(640, 400, "Rings")
+#     while s.frame() {
+#         draw(&s)
+#     }
+#
+# Keep the drawing in a function of its own. `flow jit --hot-reload` then swaps it in while the
+# window stays open. `flow record` runs the same program with no window and a clock that moves
+# by one frame at a time, so a recording is the same on every run.
+
+import "stdlib/gfx.flow"
+import .canvas { Canvas, canvas_new, canvas_free, begin_frame }
+import .surface { surface_to_rgb }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+}
+
+export struct Sketch {
+    g: Gfx,
+    c: Canvas,
+    rgb: ptr<u8>,
+    width: f64,
+    height: f64,
+    fps: i32,
+    frame_count: i32,
+    time: f64,
+    dt: f64,
+    start_ms: f64,
+    mouse_x: f64,
+    mouse_y: f64,
+    mouse_down: bool,
+    mouse_pressed: bool,
+    mouse_released: bool,
+    wheel: f64,
+    wheel_total: i32,
+    open: bool
+}
+
+# Opens a window of w by h points and returns the sketch. Drawing goes to `s.c`.
+export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
+    let g: Gfx = gfx_open_hidpi(w, h, title, 0)
+    let m: GfxMetrics = gfx_metrics(g)
+    let mut scale: f64 = m.scale
+    if scale < 1.0 {
+        scale = 1.0
+    }
+    let c: Canvas = canvas_new(w, h, scale)
+    let bytes: i64 = (c.s.w as i64) * (c.s.h as i64) * 3
+    return Sketch {
+        g: g,
+        c: c,
+        rgb: calloc(bytes, 1) as ptr<u8>,
+        width: w as f64,
+        height: h as f64,
+        fps: 60,
+        frame_count: 0,
+        time: 0.0,
+        dt: 0.0,
+        start_ms: -1.0,
+        mouse_x: 0.0,
+        mouse_y: 0.0,
+        mouse_down: false,
+        mouse_pressed: false,
+        mouse_released: false,
+        wheel: 0.0,
+        wheel_total: 0,
+        open: true
+    }
+}
+
+# Shows what was drawn, waits for the next frame and reads the input. Returns false when the
+# window is closed or Escape is pressed. The canvas settings start fresh and the picture stays.
+export function frame(s: ptr<Sketch>) -> bool {
+    if not s.open {
+        return false
+    }
+    if s.frame_count > 0 {
+        surface_to_rgb(&s.c.s, s.rgb)
+        gfx_blit_rgb(s.g, 0, 0, s.c.s.w, s.c.s.h, s.rgb)
+        gfx_present(s.g)
+        gfx_wait_frame(s.g, s.fps)
+    }
+    if not gfx_frame_pump(s.g) {
+        s.open = false
+        gfx_close(s.g)
+        return false
+    }
+    let now: f64 = gfx_time_ms(s.g)
+    if s.start_ms < 0.0 {
+        s.start_ms = now
+    }
+    let t: f64 = (now - s.start_ms) / 1000.0
+    s.dt = t - s.time
+    if s.dt < 0.0 {
+        s.dt = 0.0
+    }
+    if s.dt > 0.1 {
+        s.dt = 0.1
+    }
+    s.time = t
+    let mo: Mouse = gfx_mouse(s.g)
+    s.mouse_x = (mo.x as f64) / s.c.scale
+    s.mouse_y = (mo.y as f64) / s.c.scale
+    let down: bool = mo.left != 0
+    s.mouse_pressed = down and not s.mouse_down
+    s.mouse_released = s.mouse_down and not down
+    s.mouse_down = down
+    s.wheel = (mo.wheel - s.wheel_total) as f64
+    s.wheel_total = mo.wheel
+    s.frame_count = s.frame_count + 1
+    begin_frame(&s.c)
+    return true
+}
+
+# True while the key with this code is held. Codes are the KEY_ constants of stdlib/gfx.flow.
+export function key_down(s: ptr<Sketch>, code: i32) -> bool {
+    return gfx_key_down(s.g, code)
+}
+
+# Frames for each second. The default is 60.
+export function frame_rate(s: ptr<Sketch>, fps: i32) -> void {
+    s.fps = fps
+}
+
+# Stops the loop. The next call of `frame` returns false.
+export function quit(s: ptr<Sketch>) -> void {
+    if s.open {
+        s.open = false
+        gfx_close(s.g)
+    }
+}

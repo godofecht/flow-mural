@@ -1,0 +1,327 @@
+# @module mural.fx
+# Effects that read the pixels around each pixel: blur, bloom, feedback, colour split and
+# pixelate. Each one changes the picture of a Canvas in place. Lengths are in points. Call them
+# after the drawing they should apply to.
+
+import .canvas { Canvas, canvas_scratch }
+
+extern {
+    function memcpy(d: ptr<void>, s: ptr<void>, n: i64) -> ptr<void>
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function floor(x: f64) -> f64
+}
+
+function box_h(src: ptr<u8>, dst: ptr<u8>, w: i32, h: i32, r: i32) -> void {
+    let win: i32 = 2 * r + 1
+    for y in 0 to h {
+        let row: i32 = y * w * 4
+        for ch in 0 to 4 {
+            let mut sum: i32 = 0
+            for k in (0 - r) to (r + 1) {
+                let mut x0: i32 = k
+                if x0 < 0 {
+                    x0 = 0
+                }
+                if x0 > w - 1 {
+                    x0 = w - 1
+                }
+                sum = sum + (src[row + x0 * 4 + ch] as i32)
+            }
+            for x in 0 to w {
+                dst[row + x * 4 + ch] = ((sum + r) / win) as u8
+                let mut xo: i32 = x - r
+                if xo < 0 {
+                    xo = 0
+                }
+                let mut xi: i32 = x + r + 1
+                if xi > w - 1 {
+                    xi = w - 1
+                }
+                sum = sum + (src[row + xi * 4 + ch] as i32) - (src[row + xo * 4 + ch] as i32)
+            }
+        }
+    }
+}
+
+function box_v(src: ptr<u8>, dst: ptr<u8>, w: i32, h: i32, r: i32) -> void {
+    let win: i32 = 2 * r + 1
+    let stride: i32 = w * 4
+    for x in 0 to w {
+        for ch in 0 to 4 {
+            let col: i32 = x * 4 + ch
+            let mut sum: i32 = 0
+            for k in (0 - r) to (r + 1) {
+                let mut y0: i32 = k
+                if y0 < 0 {
+                    y0 = 0
+                }
+                if y0 > h - 1 {
+                    y0 = h - 1
+                }
+                sum = sum + (src[y0 * stride + col] as i32)
+            }
+            for y in 0 to h {
+                dst[y * stride + col] = ((sum + r) / win) as u8
+                let mut yo: i32 = y - r
+                if yo < 0 {
+                    yo = 0
+                }
+                let mut yi: i32 = y + r + 1
+                if yi > h - 1 {
+                    yi = h - 1
+                }
+                sum = sum + (src[yi * stride + col] as i32) - (src[yo * stride + col] as i32)
+            }
+        }
+    }
+}
+
+# Three box passes come close to a Gaussian blur. px is the picture and tmp a spare of equal size.
+function blur_pixels(px: ptr<u8>, tmp: ptr<u8>, w: i32, h: i32, sigma: f64) -> void {
+    let mut r: i32 = (sigma + 0.0) as i32
+    if r < 1 {
+        r = 1
+    }
+    for pass in 0 to 3 {
+        box_h(px, tmp, w, h, r)
+        box_v(tmp, px, w, h, r)
+    }
+}
+
+# Blurs the whole picture. radius is how far the blur reaches, in points.
+export function blur(c: ptr<Canvas>, radius: f64) -> void {
+    let sigma: f64 = radius * c.scale * 0.5
+    if sigma < 0.5 {
+        return
+    }
+    blur_pixels(c.s.px, canvas_scratch(c, 0), c.s.w, c.s.h, sigma)
+}
+
+# Makes bright parts glow. Pixels brighter than `threshold` (0 to 1) spread light over `radius`
+# points, and `intensity` scales the light that is added.
+export function bloom(c: ptr<Canvas>, threshold: f64, intensity: f64, radius: f64) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let qw: i32 = w / 4
+    let qh: i32 = h / 4
+    if qw < 2 or qh < 2 {
+        return
+    }
+    let small: ptr<u8> = canvas_scratch(c, 0)
+    let tmp: ptr<u8> = canvas_scratch(c, 1)
+    let px: ptr<u8> = c.s.px
+    let th: i32 = (threshold * 255.0) as i32
+    for y in 0 to qh {
+        for x in 0 to qw {
+            let mut r: i32 = 0
+            let mut g: i32 = 0
+            let mut b: i32 = 0
+            for j in 0 to 4 {
+                let o: i32 = ((y * 4 + j) * w + x * 4) * 4
+                for i in 0 to 4 {
+                    r = r + (px[o + i * 4] as i32)
+                    g = g + (px[o + i * 4 + 1] as i32)
+                    b = b + (px[o + i * 4 + 2] as i32)
+                }
+            }
+            r = r / 16
+            g = g / 16
+            b = b / 16
+            let mut top: i32 = r
+            if g > top {
+                top = g
+            }
+            if b > top {
+                top = b
+            }
+            let d: i32 = (y * qw + x) * 4
+            if top > th {
+                let k: i32 = ((top - th) * 256) / top
+                small[d] = ((r * k) >> 8) as u8
+                small[d + 1] = ((g * k) >> 8) as u8
+                small[d + 2] = ((b * k) >> 8) as u8
+            } else {
+                small[d] = 0
+                small[d + 1] = 0
+                small[d + 2] = 0
+            }
+            small[d + 3] = 255
+        }
+    }
+    blur_pixels(small, tmp, qw, qh, radius * c.scale * 0.125)
+    let gain: i32 = (intensity * 256.0) as i32
+    for y in 0 to h {
+        let fy: f64 = ((y as f64) + 0.5) * 0.25 - 0.5
+        let mut y0: i32 = floor(fy) as i32
+        let ty: i32 = ((fy - (y0 as f64)) * 256.0) as i32
+        let mut y1: i32 = y0 + 1
+        if y0 < 0 {
+            y0 = 0
+        }
+        if y1 > qh - 1 {
+            y1 = qh - 1
+        }
+        if y0 > qh - 1 {
+            y0 = qh - 1
+        }
+        for x in 0 to w {
+            let fx: f64 = ((x as f64) + 0.5) * 0.25 - 0.5
+            let mut x0: i32 = floor(fx) as i32
+            let tx: i32 = ((fx - (x0 as f64)) * 256.0) as i32
+            let mut x1: i32 = x0 + 1
+            if x0 < 0 {
+                x0 = 0
+            }
+            if x1 > qw - 1 {
+                x1 = qw - 1
+            }
+            if x0 > qw - 1 {
+                x0 = qw - 1
+            }
+            let o: i32 = (y * w + x) * 4
+            for ch in 0 to 3 {
+                let a: i32 = (small[(y0 * qw + x0) * 4 + ch] as i32) * (256 - tx) + (small[(y0 * qw + x1) * 4 + ch] as i32) * tx
+                let b2: i32 = (small[(y1 * qw + x0) * 4 + ch] as i32) * (256 - tx) + (small[(y1 * qw + x1) * 4 + ch] as i32) * tx
+                let glow: i32 = (a * (256 - ty) + b2 * ty) >> 16
+                let mut v: i32 = (px[o + ch] as i32) + ((glow * gain) >> 8)
+                if v > 255 {
+                    v = 255
+                }
+                px[o + ch] = v as u8
+            }
+        }
+    }
+}
+
+# Redraws the picture into itself, scaled by `zoom` and turned by `angle` around the middle and
+# dimmed by `fade` (0 to 1). Called at the start of a frame it turns what was drawn before into
+# a tunnel or a swirl behind the new drawing.
+export function feedback(c: ptr<Canvas>, zoom: f64, angle: f64, fade: f64) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let src: ptr<u8> = canvas_scratch(c, 0)
+    let px: ptr<u8> = c.s.px
+    memcpy(src as ptr<void>, px as ptr<void>, (w as i64) * (h as i64) * 4)
+    let k: f64 = 1.0 / zoom
+    let ca: f64 = cos(-angle) * k
+    let sa: f64 = sin(-angle) * k
+    let cx: f64 = (w as f64) * 0.5
+    let cy: f64 = (h as f64) * 0.5
+    let f: i32 = (fade * 256.0) as i32
+    for y in 0 to h {
+        let dy: f64 = (y as f64) + 0.5 - cy
+        let mut u: f64 = cx + (0.5 - cx) * ca - dy * sa - 0.5
+        let mut v: f64 = cy + (0.5 - cx) * sa + dy * ca - 0.5
+        for x in 0 to w {
+            let o: i32 = (y * w + x) * 4
+            let x0: i32 = floor(u) as i32
+            let y0: i32 = floor(v) as i32
+            if x0 < 0 or y0 < 0 or x0 >= w - 1 or y0 >= h - 1 {
+                px[o] = 0
+                px[o + 1] = 0
+                px[o + 2] = 0
+                px[o + 3] = 0
+            } else {
+                let tx: i32 = ((u - (x0 as f64)) * 256.0) as i32
+                let ty: i32 = ((v - (y0 as f64)) * 256.0) as i32
+                let p: i32 = (y0 * w + x0) * 4
+                for ch in 0 to 4 {
+                    let a: i32 = (src[p + ch] as i32) * (256 - tx) + (src[p + 4 + ch] as i32) * tx
+                    let b: i32 = (src[p + w * 4 + ch] as i32) * (256 - tx) + (src[p + w * 4 + 4 + ch] as i32) * tx
+                    px[o + ch] = ((((a * (256 - ty) + b * ty) >> 16) * f) >> 8) as u8
+                }
+            }
+            u = u + ca
+            v = v + sa
+        }
+    }
+}
+
+# Shifts red one way and blue the other by `amount` points along `angle`.
+export function chromatic(c: ptr<Canvas>, amount: f64, angle: f64) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let src: ptr<u8> = canvas_scratch(c, 0)
+    let px: ptr<u8> = c.s.px
+    memcpy(src as ptr<void>, px as ptr<void>, (w as i64) * (h as i64) * 4)
+    let dx: i32 = (cos(angle) * amount * c.scale + 0.5) as i32
+    let dy: i32 = (sin(angle) * amount * c.scale + 0.5) as i32
+    for y in 0 to h {
+        for x in 0 to w {
+            let mut xr: i32 = x + dx
+            let mut yr: i32 = y + dy
+            let mut xb: i32 = x - dx
+            let mut yb: i32 = y - dy
+            if xr < 0 {
+                xr = 0
+            }
+            if xr > w - 1 {
+                xr = w - 1
+            }
+            if yr < 0 {
+                yr = 0
+            }
+            if yr > h - 1 {
+                yr = h - 1
+            }
+            if xb < 0 {
+                xb = 0
+            }
+            if xb > w - 1 {
+                xb = w - 1
+            }
+            if yb < 0 {
+                yb = 0
+            }
+            if yb > h - 1 {
+                yb = h - 1
+            }
+            let o: i32 = (y * w + x) * 4
+            px[o] = src[(yr * w + xr) * 4]
+            px[o + 2] = src[(yb * w + xb) * 4 + 2]
+        }
+    }
+}
+
+# Replaces the picture with squares of `size` points, each the average of what it covers.
+export function pixelate(c: ptr<Canvas>, size: f64) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let px: ptr<u8> = c.s.px
+    let mut n: i32 = (size * c.scale + 0.5) as i32
+    if n < 2 {
+        return
+    }
+    let mut by: i32 = 0
+    while by < h {
+        let mut bx: i32 = 0
+        while bx < w {
+            let mut x1: i32 = bx + n
+            if x1 > w {
+                x1 = w
+            }
+            let mut y1: i32 = by + n
+            if y1 > h {
+                y1 = h
+            }
+            let count: i32 = (x1 - bx) * (y1 - by)
+            for ch in 0 to 4 {
+                let mut sum: i32 = 0
+                for y in by to y1 {
+                    for x in bx to x1 {
+                        sum = sum + (px[(y * w + x) * 4 + ch] as i32)
+                    }
+                }
+                let avg: u8 = (sum / count) as u8
+                for y in by to y1 {
+                    for x in bx to x1 {
+                        px[(y * w + x) * 4 + ch] = avg
+                    }
+                }
+            }
+            bx = bx + n
+        }
+        by = by + n
+    }
+}

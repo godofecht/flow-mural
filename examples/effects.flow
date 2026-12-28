@@ -1,0 +1,68 @@
+# Eight tiles, one effect each. Run: flow record examples/effects.flow --frames 1 --out out
+import mural.base { hsl, TAU }
+import mural.sketch { Sketch, sketch_open, frame }
+import mural.canvas { Canvas, background, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_with, linear, radial }
+import mural.paint { stop }
+import mural.shapes { rect, circle, star, ring }
+import mural.text { text, text_size, text_font, text_align, ALIGN_CENTER }
+import mural.font { FONT_BOLD }
+import mural.fx { blur, bloom, chromatic, pixelate }
+import mural.fx_color { grade, vignette, grain, crt, posterize }
+
+function scene(c: ptr<Canvas>, w: f64, h: f64, label: string) -> void {
+    c.fill_with(c.linear(0.0, 0.0, w, h).stop(0.0, 0x141a2e, 1.0).stop(1.0, 0x2a1436, 1.0))
+    c.no_stroke()
+    c.rect(0.0, 0.0, w, h)
+    c.fill(0xffd166)
+    c.circle(w * 0.3, h * 0.45, 46.0)
+    c.fill(0x06d6a0)
+    c.star(w * 0.68, h * 0.42, 22.0, 52.0, 6, 0.3)
+    c.no_fill()
+    c.stroke(0xef476f)
+    c.stroke_width(5.0)
+    c.ring(w * 0.5, h * 0.5, 80.0, 80.0, 0.0, TAU)
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.text_font(FONT_BOLD)
+    c.text_size(22.0)
+    c.text_align(ALIGN_CENTER)
+    c.text(label, w * 0.5, h - 22.0)
+}
+
+function draw(s: ptr<Sketch>, which: i32) -> void {
+    let c: ptr<Canvas> = &s.c
+    if which == 0 {
+        scene(c, s.width, s.height, "plain")
+    } elif which == 1 {
+        scene(c, s.width, s.height, "bloom")
+        c.bloom(0.55, 1.4, 28.0)
+    } elif which == 2 {
+        scene(c, s.width, s.height, "blur")
+        c.blur(8.0)
+    } elif which == 3 {
+        scene(c, s.width, s.height, "chromatic")
+        c.chromatic(4.0, 0.3)
+    } elif which == 4 {
+        scene(c, s.width, s.height, "pixelate")
+        c.pixelate(7.0)
+    } elif which == 5 {
+        scene(c, s.width, s.height, "grade + vignette")
+        c.grade(0.02, 1.25, 0.35, 1.0, 0.6)
+        c.vignette(0.85, 0.45, 0.5)
+    } elif which == 6 {
+        scene(c, s.width, s.height, "crt")
+        c.crt(0.7, 1.0, 1.0, 1.0, 0.3, 0.15, s.time)
+    } else {
+        scene(c, s.width, s.height, "grain + posterize")
+        c.posterize(5)
+        c.grain(0.35, s.time, true)
+    }
+}
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_open(360, 240, "Effects")
+    while s.frame() {
+        draw(&s, (s.frame_count - 1) % 8)
+    }
+    return 0
+}

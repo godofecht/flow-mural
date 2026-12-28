@@ -70,7 +70,10 @@ export struct Canvas {
     ngrad: i32,
     mask: ptr<u8>,
     mask_stack: ptr<u8>,
-    mask_depth: i32
+    mask_depth: i32,
+    scratch_a: ptr<u8>,
+    scratch_b: ptr<u8>,
+    prev: ptr<u8>
 }
 
 function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
@@ -124,7 +127,10 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         ngrad: 0,
         mask: null,
         mask_stack: null,
-        mask_depth: 0
+        mask_depth: 0,
+        scratch_a: null,
+        scratch_b: null,
+        prev: null
     }
 }
 
@@ -147,6 +153,36 @@ export function canvas_free(c: ptr<Canvas>) -> void {
     if c.mask_stack != null {
         free(c.mask_stack as ptr<void>)
     }
+    if c.scratch_a != null {
+        free(c.scratch_a as ptr<void>)
+    }
+    if c.scratch_b != null {
+        free(c.scratch_b as ptr<void>)
+    }
+    if c.prev != null {
+        free(c.prev as ptr<void>)
+    }
+}
+
+# Two spare pictures of the same size as the canvas, for effects. Made on first use.
+export function canvas_scratch(c: ptr<Canvas>, which: i32) -> ptr<u8> {
+    let bytes: i64 = (c.s.w as i64) * (c.s.h as i64) * 4
+    if which == 0 {
+        if c.scratch_a == null {
+            c.scratch_a = calloc(bytes, 1) as ptr<u8>
+        }
+        return c.scratch_a
+    }
+    if which == 1 {
+        if c.scratch_b == null {
+            c.scratch_b = calloc(bytes, 1) as ptr<u8>
+        }
+        return c.scratch_b
+    }
+    if c.prev == null {
+        c.prev = calloc(bytes, 1) as ptr<u8>
+    }
+    return c.prev
 }
 
 # Puts every setting back to its start value and forgets the gradients of the last frame. The

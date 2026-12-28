@@ -1,0 +1,50 @@
+# Rings that follow the pointer and leave trails.
+# Window:  flow gfx examples/rings.flow
+# Frames:  flow record examples/rings.flow --frames 60 --out out
+import mural.base { hsl, TAU }
+import mural.sketch { Sketch, sketch_open, frame }
+import mural.canvas { Canvas, background, fill_a, no_fill, stroke_a, stroke_width, no_stroke, blend_mode }
+import mural.blend { BLEND_ADD, BLEND_NORMAL }
+import mural.shapes { rect, circle }
+import mural.text { text, text_size }
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+}
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    if s.frame_count == 1 {
+        c.background(0x0b0d12)
+    }
+    # A thin veil over the last frame fades the trails.
+    c.no_stroke()
+    c.fill_a(0x0b0d12, 0.08)
+    c.rect(0.0, 0.0, s.width, s.height)
+
+    c.no_fill()
+    c.blend_mode(BLEND_ADD)
+    for i in 0 to 9 {
+        let k: f64 = (i as f64) / 9.0
+        let a: f64 = s.time * (0.6 + k) + k * TAU
+        let x: f64 = s.width * 0.5 + cos(a) * 150.0 * (0.4 + k * 0.6)
+        let y: f64 = s.height * 0.5 + sin(a * 1.3) * 100.0
+        c.stroke_a(hsl(k * 0.6 + s.time * 0.05, 0.85, 0.6), 0.8)
+        c.stroke_width(1.5 + k * 3.0)
+        c.circle(x, y, 10.0 + 26.0 * (0.5 + 0.5 * sin(s.time * 2.0 + k * 9.0)))
+    }
+    c.blend_mode(BLEND_NORMAL)
+    c.no_stroke()
+    c.fill_a(0xf2f2f2, 0.9)
+    c.text_size(13.0)
+    c.text("rings.flow", 16.0, 26.0)
+}
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_open(640, 400, "Rings")
+    while s.frame() {
+        draw(&s)
+    }
+    return 0
+}

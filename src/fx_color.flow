@@ -1,0 +1,226 @@
+# @module mural.fx_color
+# Effects that change each pixel by its own colour and place: grade, vignette, grain, CRT,
+# posterize and invert. They treat the picture as opaque, which a sketch with a background is.
+
+import .canvas { Canvas, canvas_scratch }
+
+extern {
+    function memcpy(d: ptr<void>, s: ptr<void>, n: i64) -> ptr<void>
+    function pow(x: f64, y: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function sin(x: f64) -> f64
+    function floor(x: f64) -> f64
+}
+
+function byte_of(v: f64) -> i32 {
+    if v <= 0.0 {
+        return 0
+    }
+    if v >= 255.0 {
+        return 255
+    }
+    return (v + 0.5) as i32
+}
+
+function hash_u(x: i32, y: i32, seed: i32) -> i32 {
+    let mut h: u32 = ((x * 374761393) + (y * 668265263) + (seed * 362437)) as u32
+    h = (h ^ (h >> 13)) * 1274126177
+    h = h ^ (h >> 16)
+    return (h & 255) as i32
+}
+
+# Colour correction. brightness is added (-1 to 1, 0 is neutral). contrast, saturation and gamma
+# are factors with 1 neutral. temperature goes from -1 (cool) to 1 (warm).
+export function grade(c: ptr<Canvas>, brightness: f64, contrast: f64, saturation: f64, gamma: f64, temperature: f64) -> void {
+    let n: i32 = c.s.w * c.s.h
+    let px: ptr<u8> = c.s.px
+    let lut: ptr<u8> = canvas_scratch(c, 0)
+    let mut g: f64 = gamma
+    if g < 0.01 {
+        g = 0.01
+    }
+    for ch in 0 to 3 {
+        let mut warm: f64 = 0.0
+        if ch == 0 {
+            warm = temperature * 0.12
+        }
+        if ch == 2 {
+            warm = -temperature * 0.12
+        }
+        for i in 0 to 256 {
+            let mut v: f64 = (i as f64) / 255.0
+            v = (v - 0.5) * contrast + 0.5 + brightness + warm
+            if v < 0.0 {
+                v = 0.0
+            }
+            v = pow(v, 1.0 / g)
+            lut[ch * 256 + i] = byte_of(v * 255.0) as u8
+        }
+    }
+    let sat: i32 = (saturation * 256.0) as i32
+    for i in 0 to n {
+        let o: i32 = i * 4
+        let r: i32 = lut[px[o] as i32] as i32
+        let gg: i32 = lut[256 + (px[o + 1] as i32)] as i32
+        let b: i32 = lut[512 + (px[o + 2] as i32)] as i32
+        let lum: i32 = (r * 54 + gg * 183 + b * 19) >> 8
+        let mut r2: i32 = lum + (((r - lum) * sat) >> 8)
+        let mut g2: i32 = lum + (((gg - lum) * sat) >> 8)
+        let mut b2: i32 = lum + (((b - lum) * sat) >> 8)
+        if r2 < 0 {
+            r2 = 0
+        }
+        if r2 > 255 {
+            r2 = 255
+        }
+        if g2 < 0 {
+            g2 = 0
+        }
+        if g2 > 255 {
+            g2 = 255
+        }
+        if b2 < 0 {
+            b2 = 0
+        }
+        if b2 > 255 {
+            b2 = 255
+        }
+        px[o] = r2 as u8
+        px[o + 1] = g2 as u8
+        px[o + 2] = b2 as u8
+    }
+}
+
+# Darkens the corners. `radius` is where the darkening starts (1 is the corner, 0 the middle),
+# `softness` how far it takes to reach full strength and `intensity` how dark it gets, 0 to 1.
+export function vignette(c: ptr<Canvas>, intensity: f64, radius: f64, softness: f64) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let px: ptr<u8> = c.s.px
+    let cx: f64 = (w as f64) * 0.5
+    let cy: f64 = (h as f64) * 0.5
+    let norm: f64 = 1.0 / sqrt(cx * cx + cy * cy)
+    let mut soft: f64 = softness
+    if soft < 0.0001 {
+        soft = 0.0001
+    }
+    for y in 0 to h {
+        let dy: f64 = ((y as f64) + 0.5 - cy) * norm
+        for x in 0 to w {
+            let dx: f64 = ((x as f64) + 0.5 - cx) * norm
+            let d: f64 = sqrt(dx * dx + dy * dy)
+            let mut t: f64 = (d - radius) / soft
+            if t <= 0.0 {
+                continue
+            }
+            if t > 1.0 {
+                t = 1.0
+            }
+            t = t * t * (3.0 - 2.0 * t)
+            let k: i32 = ((1.0 - intensity * t) * 256.0) as i32
+            let o: i32 = (y * w + x) * 4
+            px[o] = (((px[o] as i32) * k) >> 8) as u8
+            px[o + 1] = (((px[o + 1] as i32) * k) >> 8) as u8
+            px[o + 2] = (((px[o + 2] as i32) * k) >> 8) as u8
+        }
+    }
+}
+
+# Film grain. `time` picks the pattern, so pass the sketch time for grain that moves and a
+# constant for grain that stays. `colored` gives each channel its own noise.
+export function grain(c: ptr<Canvas>, intensity: f64, time: f64, colored: bool) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let px: ptr<u8> = c.s.px
+    let seed: i32 = (time * 60.0) as i32
+    let amp: i32 = (intensity * 256.0) as i32
+    for y in 0 to h {
+        for x in 0 to w {
+            let o: i32 = (y * w + x) * 4
+            let n0: i32 = hash_u(x, y, seed) - 128
+            for ch in 0 to 3 {
+                let mut nz: i32 = n0
+                if colored and ch > 0 {
+                    nz = hash_u(x + ch * 977, y, seed) - 128
+                }
+                let mut v: i32 = (px[o + ch] as i32) + ((nz * amp) >> 8)
+                if v < 0 {
+                    v = 0
+                }
+                if v > 255 {
+                    v = 255
+                }
+                px[o + ch] = v as u8
+            }
+        }
+    }
+}
+
+# Reduces each channel to `levels` steps.
+export function posterize(c: ptr<Canvas>, levels: i32) -> void {
+    let n: i32 = c.s.w * c.s.h
+    let px: ptr<u8> = c.s.px
+    let mut l: i32 = levels
+    if l < 2 {
+        l = 2
+    }
+    for i in 0 to n {
+        let o: i32 = i * 4
+        for ch in 0 to 3 {
+            let q: i32 = ((px[o + ch] as i32) * l) / 256
+            px[o + ch] = ((q * 255) / (l - 1)) as u8
+        }
+    }
+}
+
+export function invert(c: ptr<Canvas>) -> void {
+    let n: i32 = c.s.w * c.s.h
+    let px: ptr<u8> = c.s.px
+    for i in 0 to n {
+        let o: i32 = i * 4
+        px[o] = (255 - (px[o] as i32)) as u8
+        px[o + 1] = (255 - (px[o + 1] as i32)) as u8
+        px[o + 2] = (255 - (px[o + 2] as i32)) as u8
+    }
+}
+
+# The look of a tube monitor. Each part is a strength from 0 to 1: dark lines between rows, a
+# bulging screen, colour fringes toward the edge, dark corners, a flicker and noise. `time`
+# drives the flicker and the noise.
+export function crt(c: ptr<Canvas>, scanlines: f64, curvature: f64, fringe: f64, corners: f64, flicker: f64, noise: f64, time: f64) -> void {
+    let w: i32 = c.s.w
+    let h: i32 = c.s.h
+    let src: ptr<u8> = canvas_scratch(c, 0)
+    let px: ptr<u8> = c.s.px
+    memcpy(src as ptr<void>, px as ptr<void>, (w as i64) * (h as i64) * 4)
+    let cx: f64 = (w as f64) * 0.5
+    let cy: f64 = (h as f64) * 0.5
+    let seed: i32 = (time * 60.0) as i32
+    let flick: f64 = 1.0 - flicker * 0.08 * (1.0 + sin(time * 110.0))
+    let period: f64 = 3.0 * c.scale
+    for y in 0 to h {
+        let ny: f64 = ((y as f64) + 0.5 - cy) / cy
+        let line: f64 = 1.0 - scanlines * 0.5 * (1.0 + sin(((y as f64) / period) * 6.283185307179586))
+        for x in 0 to w {
+            let nx: f64 = ((x as f64) + 0.5 - cx) / cx
+            let r2: f64 = nx * nx + ny * ny
+            let bend: f64 = 1.0 + curvature * 0.12 * r2
+            let o: i32 = (y * w + x) * 4
+            let mut dim: f64 = line * flick * (1.0 - corners * 0.5 * r2 * r2 * 0.25 * 4.0)
+            if dim < 0.0 {
+                dim = 0.0
+            }
+            for ch in 0 to 3 {
+                let split: f64 = bend * (1.0 + fringe * 0.006 * ((ch - 1) as f64) * (1.0 + r2))
+                let sx: i32 = floor(cx + nx * split * cx) as i32
+                let sy: i32 = floor(cy + ny * split * cy) as i32
+                let mut v: f64 = 0.0
+                if sx >= 0 and sy >= 0 and sx < w and sy < h {
+                    v = src[(sy * w + sx) * 4 + ch] as f64
+                }
+                v = v * dim + noise * 0.25 * ((hash_u(x, y, seed) - 128) as f64)
+                px[o + ch] = byte_of(v) as u8
+            }
+        }
+    }
+}
