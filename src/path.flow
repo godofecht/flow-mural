@@ -192,9 +192,20 @@ export function path_arc(p: ptr<Path>, cx: f64, cy: f64, rx: f64, ry: f64, a0: f
     if n > 720 {
         n = 720
     }
+    # Points between the ends sit a little outside the arc, so the straight pieces enclose the
+    # same area as the true curve.
+    let theta: f64 = absf(a1 - a0) / (n as f64)
+    let mut grow: f64 = 1.0
+    if theta > 0.000001 {
+        grow = sqrt(theta / sin(theta))
+    }
     for i in 0 to (n + 1) {
         let a: f64 = a0 + (a1 - a0) * (i as f64) / (n as f64)
-        path_line(p, cx + rx * cos(a), cy + ry * sin(a))
+        let mut k: f64 = grow
+        if i == 0 or i == n {
+            k = 1.0
+        }
+        path_line(p, cx + rx * k * cos(a), cy + ry * k * sin(a))
     }
 }
 

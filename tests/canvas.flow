@@ -1,0 +1,229 @@
+# Pixel checks for the canvas. Each test draws into memory and reads exact values back.
+import mural.surface { Surface }
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, begin_frame, background, erase_all, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_rule, fill_with, linear, blend_mode, save, restore, translate, scale, opacity, dash, line_cap }
+import mural.paint { stop }
+import mural.raster { FILL_EVENODD }
+import mural.blend { BLEND_MULTIPLY, BLEND_ADD, BLEND_ERASE }
+import mural.stroke { CAP_ROUND }
+import mural.shapes { rect, circle, line, begin_path, move_to, line_to, close_path, end_path }
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+function green(v: u32) -> i32 {
+    return ((v >> 8) & 255) as i32
+}
+
+function blue(v: u32) -> i32 {
+    return (v & 255) as i32
+}
+
+function alpha(v: u32) -> i32 {
+    return ((v >> 24) & 255) as i32
+}
+
+function near(a: i32, b: i32, tol: i32) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+# The sum of alpha over the picture, in whole pixels.
+function ink(s: ptr<Surface>) -> f64 {
+    let mut sum: f64 = 0.0
+    let n: i32 = s.w * s.h
+    for i in 0 to n {
+        sum = sum + (s.px[i * 4 + 3] as f64) / 255.0
+    }
+    return sum
+}
+
+test "a filled rectangle has the exact colour inside and nothing outside" {
+    let mut c: Canvas = canvas_new(40, 30, 1.0)
+    c.begin_frame()
+    c.fill(0x3366cc)
+    c.rect(10.0, 5.0, 20.0, 10.0)
+    expect c.pixel(15, 8) == 0xff3366cc
+    expect c.pixel(9, 8) == 0
+    expect c.pixel(30, 8) == 0
+    expect c.pixel(15, 15) == 0
+    expect near(ink(&c.s) as i32, 200, 0)
+}
+
+test "an edge through the middle of a pixel covers half of it" {
+    let mut c: Canvas = canvas_new(20, 20, 1.0)
+    c.begin_frame()
+    c.fill(0xffffff)
+    c.rect(4.5, 4.0, 8.0, 8.0)
+    expect near(alpha(c.pixel(4, 6)), 128, 1)
+    expect alpha(c.pixel(5, 6)) == 255
+    expect near(alpha(c.pixel(12, 6)), 128, 1)
+}
+
+test "the ink of a circle is its area" {
+    let mut c: Canvas = canvas_new(120, 120, 1.0)
+    c.begin_frame()
+    c.fill(0xffffff)
+    c.circle(60.0, 60.0, 40.0)
+    let want: f64 = 3.141592653589793 * 40.0 * 40.0
+    let got: f64 = ink(&c.s)
+    expect got > want * 0.997 and got < want * 1.003
+}
+
+test "even-odd leaves a hole where two squares overlap" {
+    let mut c: Canvas = canvas_new(40, 40, 1.0)
+    c.begin_frame()
+    c.fill(0xffffff)
+    c.fill_rule(FILL_EVENODD)
+    c.begin_path()
+    c.move_to(5.0, 5.0)
+    c.line_to(25.0, 5.0)
+    c.line_to(25.0, 25.0)
+    c.line_to(5.0, 25.0)
+    c.close_path()
+    c.move_to(15.0, 15.0)
+    c.line_to(35.0, 15.0)
+    c.line_to(35.0, 35.0)
+    c.line_to(15.0, 35.0)
+    c.close_path()
+    c.end_path()
+    expect alpha(c.pixel(10, 10)) == 255
+    expect alpha(c.pixel(20, 20)) == 0
+    expect alpha(c.pixel(30, 30)) == 255
+}
+
+test "a shape partly off the left edge keeps its fill" {
+    let mut c: Canvas = canvas_new(40, 40, 1.0)
+    c.begin_frame()
+    c.fill(0xffffff)
+    c.circle(0.0, 20.0, 15.0)
+    expect alpha(c.pixel(2, 20)) == 255
+    expect alpha(c.pixel(20, 20)) == 0
+    c.erase_all()
+    c.circle(40.0, 20.0, 15.0)
+    expect alpha(c.pixel(38, 20)) == 255
+    expect alpha(c.pixel(20, 20)) == 0
+}
+
+test "a linear gradient runs from its first colour to its last" {
+    let mut c: Canvas = canvas_new(100, 10, 1.0)
+    c.begin_frame()
+    c.fill_with(c.linear(0.0, 0.0, 100.0, 0.0).stop(0.0, 0x000000, 1.0).stop(1.0, 0xffffff, 1.0))
+    c.rect(0.0, 0.0, 100.0, 10.0)
+    expect red(c.pixel(0, 5)) < 6
+    expect near(red(c.pixel(50, 5)), 128, 3)
+    expect red(c.pixel(99, 5)) > 249
+}
+
+test "a gradient moves with the transform that was set when it was chosen" {
+    let mut c: Canvas = canvas_new(100, 10, 1.0)
+    c.begin_frame()
+    c.translate(50.0, 0.0)
+    c.fill_with(c.linear(0.0, 0.0, 50.0, 0.0).stop(0.0, 0x000000, 1.0).stop(1.0, 0xffffff, 1.0))
+    c.rect(-50.0, 0.0, 100.0, 10.0)
+    expect red(c.pixel(25, 5)) < 6
+    expect near(red(c.pixel(75, 5)), 128, 4)
+}
+
+test "multiply darkens and add brightens" {
+    let mut c: Canvas = canvas_new(20, 10, 1.0)
+    c.begin_frame()
+    c.background(0x808080)
+    c.blend_mode(BLEND_MULTIPLY)
+    c.fill(0x808080)
+    c.rect(0.0, 0.0, 10.0, 10.0)
+    c.blend_mode(BLEND_ADD)
+    c.rect(10.0, 0.0, 10.0, 10.0)
+    expect near(red(c.pixel(5, 5)), 64, 1)
+    expect red(c.pixel(15, 5)) == 255
+}
+
+test "erase removes what is under the shape" {
+    let mut c: Canvas = canvas_new(20, 10, 1.0)
+    c.begin_frame()
+    c.background(0xffffff)
+    c.blend_mode(BLEND_ERASE)
+    c.fill(0x000000)
+    c.rect(0.0, 0.0, 10.0, 10.0)
+    expect alpha(c.pixel(5, 5)) == 0
+    expect alpha(c.pixel(15, 5)) == 255
+}
+
+test "half opacity over black gives half the colour" {
+    let mut c: Canvas = canvas_new(10, 10, 1.0)
+    c.begin_frame()
+    c.background(0x000000)
+    c.opacity(0.5)
+    c.fill(0xffffff)
+    c.rect(0.0, 0.0, 10.0, 10.0)
+    expect near(red(c.pixel(5, 5)), 128, 1)
+}
+
+test "a stroke is as wide as its width" {
+    let mut c: Canvas = canvas_new(40, 40, 1.0)
+    c.begin_frame()
+    c.no_fill()
+    c.stroke(0xffffff)
+    c.stroke_width(6.0)
+    c.line(5.0, 20.0, 35.0, 20.0)
+    expect alpha(c.pixel(20, 17)) == 255
+    expect alpha(c.pixel(20, 22)) == 255
+    expect alpha(c.pixel(20, 16)) == 0
+    expect alpha(c.pixel(20, 23)) == 0
+    expect near(ink(&c.s) as i32, 180, 0)
+}
+
+test "a round cap adds half a disc at each end" {
+    let mut c: Canvas = canvas_new(60, 40, 1.0)
+    c.begin_frame()
+    c.no_fill()
+    c.stroke(0xffffff)
+    c.stroke_width(10.0)
+    c.line_cap(CAP_ROUND)
+    c.line(15.0, 20.0, 45.0, 20.0)
+    let want: f64 = 300.0 + 3.141592653589793 * 25.0
+    let got: f64 = ink(&c.s)
+    expect got > want * 0.99 and got < want * 1.01
+}
+
+test "dashes draw half of an even pattern" {
+    let mut c: Canvas = canvas_new(110, 20, 1.0)
+    c.begin_frame()
+    c.no_fill()
+    c.stroke(0xffffff)
+    c.stroke_width(4.0)
+    c.dash(10.0, 10.0)
+    c.line(5.0, 10.0, 105.0, 10.0)
+    expect alpha(c.pixel(8, 10)) == 255
+    expect alpha(c.pixel(20, 10)) == 0
+    expect alpha(c.pixel(28, 10)) == 255
+    expect near(ink(&c.s) as i32, 200, 0)
+}
+
+test "scale 2 draws the same picture with twice the pixels" {
+    let mut c: Canvas = canvas_new(20, 20, 2.0)
+    c.begin_frame()
+    c.fill(0xffffff)
+    c.rect(5.0, 5.0, 10.0, 10.0)
+    expect c.s.w == 40
+    expect alpha(c.pixel(10, 10)) == 255
+    expect alpha(c.pixel(29, 29)) == 255
+    expect alpha(c.pixel(9, 10)) == 0
+    expect alpha(c.pixel(30, 30)) == 0
+}
+
+test "restore brings back the transform and the fill" {
+    let mut c: Canvas = canvas_new(40, 20, 1.0)
+    c.begin_frame()
+    c.fill(0xff0000)
+    c.save()
+    c.translate(20.0, 0.0)
+    c.scale(2.0, 2.0)
+    c.fill(0x00ff00)
+    c.rect(0.0, 0.0, 5.0, 5.0)
+    c.restore()
+    c.rect(0.0, 0.0, 5.0, 5.0)
+    expect green(c.pixel(25, 5)) == 255
+    expect alpha(c.pixel(31, 5)) == 0
+    expect red(c.pixel(2, 2)) == 255
+    expect alpha(c.pixel(6, 2)) == 0
+}

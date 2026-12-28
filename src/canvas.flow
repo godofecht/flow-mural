@@ -8,7 +8,7 @@
 # behave the same way.
 
 import .mat { Mat, mat_identity, mat_mul, mat_translate, mat_scale, mat_rotate, mat_invert, mat_x, mat_y, mat_zoom }
-import .surface { Surface, surface_new, surface_free, surface_clear }
+import .surface { Surface, surface_new, surface_free, surface_clear, surface_get }
 import .raster { Raster, raster_new, raster_free, raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
 import .paint { Paint, Gradient, paint_solid, paint_span, PAINT_LINEAR, PAINT_RADIAL, PAINT_CONIC, SPREAD_PAD, GRAD_MAX_STOPS, GRAD_LUT }
 import .blend { blend_span, BLEND_NORMAL }
@@ -203,6 +203,11 @@ export function background(c: ptr<Canvas>, color: i32) -> void {
 # Makes the whole picture transparent.
 export function erase_all(c: ptr<Canvas>) -> void {
     surface_clear(&c.s, 0, 0.0)
+}
+
+# The pixel at x, y of the picture as 0xAARRGGBB. x and y count pixels of the picture.
+export function pixel(c: ptr<Canvas>, x: i32, y: i32) -> u32 {
+    return surface_get(&c.s, x, y)
 }
 
 # ---- state ----------------------------------------------------------------------------------------
