@@ -1,0 +1,132 @@
+# Checks for easing, tweens, springs and tracks. They read numbers, so they need no picture.
+import mural.anim { ease, EASE_LINEAR, EASE_IN_QUAD, EASE_OUT_QUAD, EASE_IN_OUT_CUBIC, EASE_OUT_BOUNCE, EASE_OUT_ELASTIC, EASE_OUT_BACK, EASE_STEP, loop_time, LOOP_ONCE, LOOP_REPEAT, LOOP_PING_PONG, Tween, tween, tween_at, tween_done, ramp, stagger, Spring, spring, spring_step, spring_at_rest, approach, Track, track_new, key, track_at, track_length, track_free }
+
+function close(a: f64, b: f64, tol: f64) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+test "every easing starts at 0 and ends at 1" {
+    for kind in 0 to 31 {
+        expect close(ease(kind, 0.0), 0.0, 0.0001)
+        expect close(ease(kind, 1.0), 1.0, 0.0001)
+    }
+}
+
+test "easing clamps time outside 0 to 1" {
+    expect close(ease(EASE_IN_QUAD, -3.0), 0.0, 0.0001)
+    expect close(ease(EASE_IN_QUAD, 7.0), 1.0, 0.0001)
+}
+
+test "quad in is below the line and quad out above it" {
+    expect close(ease(EASE_IN_QUAD, 0.5), 0.25, 0.0001)
+    expect close(ease(EASE_OUT_QUAD, 0.5), 0.75, 0.0001)
+    expect close(ease(EASE_IN_OUT_CUBIC, 0.5), 0.5, 0.0001)
+}
+
+test "back and elastic overshoot, bounce does not" {
+    let mut top_back: f64 = 0.0
+    let mut top_elastic: f64 = 0.0
+    let mut top_bounce: f64 = 0.0
+    for i in 0 to 101 {
+        let t: f64 = (i as f64) / 100.0
+        if ease(EASE_OUT_BACK, t) > top_back {
+            top_back = ease(EASE_OUT_BACK, t)
+        }
+        if ease(EASE_OUT_ELASTIC, t) > top_elastic {
+            top_elastic = ease(EASE_OUT_ELASTIC, t)
+        }
+        if ease(EASE_OUT_BOUNCE, t) > top_bounce {
+            top_bounce = ease(EASE_OUT_BOUNCE, t)
+        }
+    }
+    expect top_back > 1.05
+    expect top_elastic > 1.05
+    expect top_bounce <= 1.0001
+}
+
+test "loop modes" {
+    expect close(loop_time(2.25, LOOP_ONCE), 1.0, 0.0001)
+    expect close(loop_time(2.25, LOOP_REPEAT), 0.25, 0.0001)
+    expect close(loop_time(1.25, LOOP_PING_PONG), 0.75, 0.0001)
+    expect close(loop_time(2.25, LOOP_PING_PONG), 0.25, 0.0001)
+}
+
+test "a tween holds its ends and is done after its time" {
+    let mut tw: Tween = tween(10.0, 20.0, 1.0, 2.0, EASE_LINEAR)
+    expect close(tween_at(&tw, 0.0), 10.0, 0.0001)
+    expect close(tween_at(&tw, 2.0), 15.0, 0.0001)
+    expect close(tween_at(&tw, 9.0), 20.0, 0.0001)
+    expect not tween_done(&tw, 2.9)
+    expect tween_done(&tw, 3.0)
+}
+
+test "ramp and stagger" {
+    expect close(ramp(1.5, 1.0, 1.0, EASE_LINEAR), 0.5, 0.0001)
+    expect close(stagger(0, 5, 0.4), 0.0, 0.0001)
+    expect close(stagger(4, 5, 0.4), 0.4, 0.0001)
+}
+
+test "a spring reaches its target and comes to rest" {
+    let mut sp: Spring = spring(0.0, 170.0, 26.0)
+    sp.target = 1.0
+    let mut v: f64 = 0.0
+    for i in 0 to 240 {
+        v = spring_step(&sp, 1.0 / 60.0)
+    }
+    expect close(v, 1.0, 0.001)
+    expect spring_at_rest(&sp)
+}
+
+test "a loose spring passes its target" {
+    let mut sp: Spring = spring(0.0, 300.0, 6.0)
+    sp.target = 1.0
+    let mut top: f64 = 0.0
+    for i in 0 to 120 {
+        let v: f64 = spring_step(&sp, 1.0 / 60.0)
+        if v > top {
+            top = v
+        }
+    }
+    expect top > 1.2
+}
+
+test "a spring gives the same answer at 30 and 120 frames a second" {
+    let mut a: Spring = spring(0.0, 170.0, 26.0)
+    let mut b: Spring = spring(0.0, 170.0, 26.0)
+    a.target = 1.0
+    b.target = 1.0
+    let mut va: f64 = 0.0
+    let mut vb: f64 = 0.0
+    for i in 0 to 9 {
+        va = spring_step(&a, 1.0 / 30.0)
+    }
+    for i in 0 to 36 {
+        vb = spring_step(&b, 1.0 / 120.0)
+    }
+    expect close(va, vb, 0.02)
+}
+
+test "approach covers the same ground at any frame rate" {
+    let mut a: f64 = 0.0
+    let mut b: f64 = 0.0
+    for i in 0 to 30 {
+        a = approach(a, 1.0, 5.0, 1.0 / 30.0)
+    }
+    for i in 0 to 120 {
+        b = approach(b, 1.0, 5.0, 1.0 / 120.0)
+    }
+    expect close(a, b, 0.001)
+    expect a > 0.99
+}
+
+test "a track reads between its keys" {
+    let mut tr: Track = track_new()
+    let t: ptr<Track> = &tr
+    t.key(0.0, 0.0, EASE_LINEAR).key(1.0, 10.0, EASE_LINEAR).key(3.0, 20.0, EASE_LINEAR)
+    expect close(track_length(t), 3.0, 0.0001)
+    expect close(track_at(t, -1.0), 0.0, 0.0001)
+    expect close(track_at(t, 0.5), 5.0, 0.0001)
+    expect close(track_at(t, 2.0), 15.0, 0.0001)
+    expect close(track_at(t, 8.0), 20.0, 0.0001)
+    track_free(t)
+}

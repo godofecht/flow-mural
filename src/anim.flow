@@ -162,8 +162,8 @@ export function loop_time(t: f64, mode: i32) -> f64 {
 # ---- tween ----------------------------------------------------------------------------------------
 
 export struct Tween {
-    from: f64,
-    to: f64,
+    a: f64,
+    b: f64,
     start: f64,
     duration: f64,
     kind: i32,
@@ -171,8 +171,8 @@ export struct Tween {
 }
 
 # A value that goes from `from` to `to` in `duration` seconds, starting at time `start`.
-export function tween(from: f64, to: f64, start: f64, duration: f64, kind: i32) -> Tween {
-    return Tween { from: from, to: to, start: start, duration: duration, kind: kind, mode: LOOP_ONCE }
+export function tween(a: f64, b: f64, start: f64, duration: f64, kind: i32) -> Tween {
+    return Tween { a: a, b: b, start: start, duration: duration, kind: kind, mode: LOOP_ONCE }
 }
 
 # The value of the tween at time t.
@@ -181,7 +181,7 @@ export function tween_at(tw: ptr<Tween>, t: f64) -> f64 {
     if tw.duration > 0.0 {
         u = (t - tw.start) / tw.duration
     }
-    return tw.from + (tw.to - tw.from) * ease(tw.kind, loop_time(u, tw.mode))
+    return tw.a + (tw.b - tw.a) * ease(tw.kind, loop_time(u, tw.mode))
 }
 
 export function tween_done(tw: ptr<Tween>, t: f64) -> bool {
