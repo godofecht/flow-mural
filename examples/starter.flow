@@ -1,0 +1,29 @@
+# A first sketch: a dot that follows the pointer on a spring, with one value to play with.
+# Window:  mural run sketch.flow        Frames:  mural shot sketch.flow out.ppm
+import mural.sketch { Sketch, param }
+import mural.window { run }
+import mural.canvas { Canvas, background, fill, no_stroke }
+import mural.shapes { circle }
+import mural.anim { Spring, spring, spring_step }
+import mural.text { text, text_size }
+
+let mut sx: Spring = Spring { value: 320.0, velocity: 0.0, target: 320.0, stiffness: 170.0, damping: 26.0 }
+let mut sy: Spring = Spring { value: 200.0, velocity: 0.0, target: 200.0, stiffness: 170.0, damping: 26.0 }
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    let size: f64 = s.param("Size", 24.0, 4.0, 120.0)
+    sx.target = s.mouse_x
+    sy.target = s.mouse_y
+    c.background(0x10131a)
+    c.no_stroke()
+    c.fill(0xff5a8a)
+    c.circle(spring_step(&sx, s.dt), spring_step(&sy, s.dt), size)
+    c.fill(0xf2f2f2)
+    c.text_size(14.0)
+    c.text("Move the pointer. Tab shows the panel.", 16.0, 28.0)
+}
+
+function main() -> i32 {
+    return run(640, 400, "Sketch", draw)
+}

@@ -1,6 +1,7 @@
 #!/bin/sh
 # mural: runs, records and packages sketches. It is a thin layer over the `flow` command.
 #
+#   mural init folder                      start a project: a flow.toml that names mural, and a first sketch
 #   mural run sketch.flow                  open the sketch in a window
 #   mural watch sketch.flow                the same, and edits show while it runs
 #   mural record sketch.flow [flow record options]
@@ -9,7 +10,13 @@
 #   mural visual shader.flow out_folder    turn a Flow shader into a Kahlo visual and a YUI shader
 #   mural pack id "Name" out_folder shader.flow...   make a Kahlo pack of visuals
 set -e
-here=$(cd -P "$(dirname "$0")/.." && pwd)
+self=$0
+while [ -h "$self" ]; do
+    dir=$(cd -P "$(dirname "$self")" && pwd)
+    self=$(readlink "$self")
+    case $self in /*) ;; *) self=$dir/$self ;; esac
+done
+here=$(cd -P "$(dirname "$self")/.." && pwd)
 flow_bin=$(command -v flow || true)
 [ -n "$flow_bin" ] || { echo "mural: the flow command is not on the PATH" >&2; exit 1; }
 src=$flow_bin
@@ -23,6 +30,15 @@ flow_root=${FLOW_ROOT:-$(cd -P "$(dirname "$src")" && pwd)}
 cmd=$1
 [ $# -gt 0 ] && shift
 case $cmd in
+init)
+    dir=${1:-.}
+    mkdir -p "$dir"
+    dir=$(cd -P "$dir" && pwd)
+    [ ! -e "$dir/flow.toml" ] || { echo "mural: $dir/flow.toml is there already" >&2; exit 1; }
+    rel=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$here/src" "$dir")
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\n\n[paths]\nmural = "%s"\n' "$(basename "$dir" | tr -c 'A-Za-z0-9_\n' '_')" "$rel" > "$dir/flow.toml"
+    [ -e "$dir/sketch.flow" ] || cp "$here/examples/starter.flow" "$dir/sketch.flow"
+    echo "$dir: flow.toml and sketch.flow. Run it with: mural run $dir/sketch.flow" ;;
 run)
     exec flow gfx "$@" ;;
 watch)
@@ -41,10 +57,26 @@ embed)
     [ -n "$sketch" ] && [ -n "$out" ] || { echo "usage: mural embed sketch.flow out.dylib" >&2; exit 2; }
     sdir=$(cd -P "$(dirname "$sketch")" && pwd)
     name=$(basename "$sketch" .flow)
-    wrap=$sdir/.mural_embed_$name.flow
     csrc=$(mktemp -t mural_embed).c
+    # A sketch in a project that names mural in its flow.toml is built where it lies. Any other
+    # sketch is built from a project made for the moment, which names mural and the folder of
+    # the sketch.
+    home=$sdir
+    while [ "$home" != / ] && ! grep -q '^mural *=' "$home/flow.toml" 2>/dev/null; do home=$(dirname "$home"); done
+    if [ "$home" != / ]; then
+        work=
+        wrap=$sdir/.mural_embed_$name.flow
+        first="import \"$name.flow\""
+    else
+        work=$(mktemp -d)
+        work=$(cd -P "$work" && pwd)
+        wrap=$work/wrap.flow
+        first="import sketchdir.$name { draw }"
+        rel() { python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$1" "$work"; }
+        printf '[package]\nname = "sketch"\nversion = "0.0.0"\n\n[paths]\nmural = "%s"\nsketchdir = "%s"\n' "$(rel "$here/src")" "$(rel "$sdir")" > "$work/flow.toml"
+    fi
     cat >"$wrap" <<WRAP
-import "$name.flow"
+$first
 import mural.embed { Embedded, mural_begin }
 import mural.sketch { Sketch }
 
@@ -58,6 +90,7 @@ WRAP
     status=0
     (cd "$flow_root" && ./flow tool compiler/scripts/flowc_emit.flow --library --export mural_frame "$wrap" "$csrc") || status=$?
     rm -f "$wrap"
+    [ -z "$work" ] || rm -rf "$work"
     [ $status -eq 0 ] || { echo "mural: could not compile $sketch" >&2; exit 1; }
     # The sketch may also hold a `main` that opens a window. A host never calls it, so the window
     # functions it names get empty stand-ins and the library loads with nothing else present.
@@ -91,6 +124,6 @@ pack)
     printf '{\n "id": "%s",\n "version": "1.0.0",\n "by": "mural",\n "needs": [],\n "name": "%s",\n "category": "Visuals",\n "about": "%s",\n "components": []\n}\n' "$id" "$name" "$about" > "$out/pack.json"
     echo "$out:$names" ;;
 *)
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
     exit 2 ;;
 esac

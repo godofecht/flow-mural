@@ -1,0 +1,15 @@
+# A flat gray whose light is the value Level. Checks of hosts read its color.
+import mural.sketch { Sketch, param }
+import mural.window { run }
+import mural.canvas { Canvas, background }
+import mural.base { rgb }
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    let v: i32 = (s.param("Level", 0.5, 0.0, 1.0) * 255.0 + 0.5) as i32
+    c.background(rgb(v, v, v))
+}
+
+function main() -> i32 {
+    return run(200, 100, "Level", draw)
+}
