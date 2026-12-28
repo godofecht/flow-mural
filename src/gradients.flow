@@ -1,0 +1,57 @@
+# @module mural.gradients
+# Gradients for fills and strokes. Each call takes a gradient from the pool of the canvas, which
+# is emptied at the start of every frame, so a sketch makes its gradients as it draws.
+#
+#     c.fill_with(c.linear(0.0, 0.0, 0.0, 200.0).stop(0.0, 0x1b2440, 1.0).stop(1.0, 0x0d1017, 1.0))
+
+import .canvas { Canvas, GRAD_POOL }
+import .paint { Gradient, PAINT_LINEAR, PAINT_RADIAL, PAINT_CONIC, SPREAD_PAD, GRAD_MAX_STOPS, GRAD_LUT }
+
+function grad_take(c: ptr<Canvas>, kind: i32) -> ptr<Gradient> {
+    let mut i: i32 = c.ngrad
+    if i >= GRAD_POOL {
+        i = GRAD_POOL - 1
+    } else {
+        c.ngrad = c.ngrad + 1
+    }
+    let g: ptr<Gradient> = &c.grads[i]
+    g.kind = kind
+    g.spread = SPREAD_PAD
+    g.n = 0
+    g.built = false
+    g.stops = &c.grad_stops[i * GRAD_MAX_STOPS * 5]
+    g.lut = &c.grad_luts[i * GRAD_LUT * 4]
+    return g
+}
+
+# A gradient along the line from x0, y0 to x1, y1. Add colours with `stop`. It lives until the
+# next frame begins.
+export function linear(c: ptr<Canvas>, x0: f64, y0: f64, x1: f64, y1: f64) -> ptr<Gradient> {
+    let g: ptr<Gradient> = grad_take(c, PAINT_LINEAR)
+    g.x0 = x0
+    g.y0 = y0
+    g.x1 = x1
+    g.y1 = y1
+    return g
+}
+
+# A gradient that grows outward from cx, cy, from radius r0 to radius r1.
+export function radial(c: ptr<Canvas>, cx: f64, cy: f64, r0: f64, r1: f64) -> ptr<Gradient> {
+    let g: ptr<Gradient> = grad_take(c, PAINT_RADIAL)
+    g.x0 = cx
+    g.y0 = cy
+    g.r0 = r0
+    g.r1 = r1
+    return g
+}
+
+# A gradient that turns around cx, cy, starting at `angle`.
+export function conic(c: ptr<Canvas>, cx: f64, cy: f64, angle: f64) -> ptr<Gradient> {
+    let g: ptr<Gradient> = grad_take(c, PAINT_CONIC)
+    g.x0 = cx
+    g.y0 = cy
+    g.r0 = angle
+    return g
+}
+
+# ---- drawing --------------------------------------------------------------------------------------

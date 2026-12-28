@@ -2,7 +2,8 @@
 import mural.base { hsl, TAU }
 import mural.sketch { Sketch }
 import mural.window { run }
-import mural.canvas { Canvas, background, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_with, linear, radial }
+import mural.canvas { Canvas, background, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_with }
+import mural.gradients { linear, radial }
 import mural.paint { stop }
 import mural.shapes { rect, circle, star, ring }
 import mural.text { text, text_size, text_font, text_align, ALIGN_CENTER }

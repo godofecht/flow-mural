@@ -1,0 +1,217 @@
+# @module mural.glyph
+# Turns a glyph of a font into an outline: the points and curves of the glyf table, with the
+# parts of compound glyphs placed.
+
+import .font { Font, u8at, u16at, i16at, u32at }
+import .path { Path, path_move, path_line, path_quad, path_close }
+
+function glyph_offset(f: ptr<Font>, g: i32) -> i32 {
+    if f.long_loca {
+        return u32at(f.data, f.loca + g * 4)
+    }
+    return u16at(f.data, f.loca + g * 2) * 2
+}
+
+function simple_glyph(f: ptr<Font>, at: i32, contours: i32, p: ptr<Path>, a: f64, b: f64, c: f64, d: f64, e: f64, g: f64) -> void {
+    let dt: ptr<u8> = f.data
+    let mut o: i32 = at + 10
+    for i in 0 to contours {
+        f.ends[i] = u16at(dt, o)
+        o = o + 2
+    }
+    let n: i32 = f.ends[contours - 1] + 1
+    o = o + 2 + u16at(dt, o)
+    let flags: ptr<u8> = f.on
+    let mut i2: i32 = 0
+    while i2 < n {
+        let fl: i32 = u8at(dt, o)
+        o = o + 1
+        flags[i2] = fl as u8
+        i2 = i2 + 1
+        if (fl & 8) != 0 {
+            let rep: i32 = u8at(dt, o)
+            o = o + 1
+            for k in 0 to rep {
+                if i2 < n {
+                    flags[i2] = fl as u8
+                    i2 = i2 + 1
+                }
+            }
+        }
+    }
+    let mut v: i32 = 0
+    for i in 0 to n {
+        let fl2: i32 = flags[i] as i32
+        if (fl2 & 2) != 0 {
+            let dx: i32 = u8at(dt, o)
+            o = o + 1
+            if (fl2 & 16) != 0 {
+                v = v + dx
+            } else {
+                v = v - dx
+            }
+        } elif (fl2 & 16) == 0 {
+            v = v + i16at(dt, o)
+            o = o + 2
+        }
+        f.px[i] = v as f64
+    }
+    v = 0
+    for i in 0 to n {
+        let fl3: i32 = flags[i] as i32
+        if (fl3 & 4) != 0 {
+            let dy: i32 = u8at(dt, o)
+            o = o + 1
+            if (fl3 & 32) != 0 {
+                v = v + dy
+            } else {
+                v = v - dy
+            }
+        } elif (fl3 & 32) == 0 {
+            v = v + i16at(dt, o)
+            o = o + 2
+        }
+        f.py[i] = v as f64
+    }
+    # Move every point into place, then walk the contours.
+    for i in 0 to n {
+        let x: f64 = f.px[i]
+        let y: f64 = f.py[i]
+        f.px[i] = a * x + c * y + e
+        f.py[i] = b * x + d * y + g
+    }
+    let mut first: i32 = 0
+    for k in 0 to contours {
+        let last: i32 = f.ends[k]
+        let count: i32 = last - first + 1
+        if count >= 2 {
+            let mut sx: f64 = 0.0
+            let mut sy: f64 = 0.0
+            let mut from: i32 = first
+            let mut todo: i32 = count
+            if (flags[first] & 1) != 0 {
+                sx = f.px[first]
+                sy = f.py[first]
+                from = first + 1
+                todo = count - 1
+            } elif (flags[last] & 1) != 0 {
+                sx = f.px[last]
+                sy = f.py[last]
+                todo = count - 1
+            } else {
+                sx = (f.px[first] + f.px[last]) * 0.5
+                sy = (f.py[first] + f.py[last]) * 0.5
+            }
+            path_move(p, sx, sy)
+            let mut has_c: bool = false
+            let mut cx: f64 = 0.0
+            let mut cy: f64 = 0.0
+            for j in 0 to todo {
+                let mut idx: i32 = from + j
+                if idx > last {
+                    idx = idx - count
+                }
+                let qx: f64 = f.px[idx]
+                let qy: f64 = f.py[idx]
+                if (flags[idx] & 1) != 0 {
+                    if has_c {
+                        path_quad(p, cx, cy, qx, qy)
+                    } else {
+                        path_line(p, qx, qy)
+                    }
+                    has_c = false
+                } else {
+                    if has_c {
+                        path_quad(p, cx, cy, (cx + qx) * 0.5, (cy + qy) * 0.5)
+                    }
+                    cx = qx
+                    cy = qy
+                    has_c = true
+                }
+            }
+            if has_c {
+                path_quad(p, cx, cy, sx, sy)
+            }
+            path_close(p)
+        }
+        first = last + 1
+    }
+}
+
+function glyph_into(f: ptr<Font>, gid: i32, p: ptr<Path>, a: f64, b: f64, c: f64, d: f64, e: f64, g: f64, depth: i32) -> void {
+    if gid < 0 or gid >= f.nglyphs or depth > 6 {
+        return
+    }
+    let o0: i32 = glyph_offset(f, gid)
+    let o1: i32 = glyph_offset(f, gid + 1)
+    if o1 <= o0 {
+        return
+    }
+    let at: i32 = f.glyf + o0
+    let dt: ptr<u8> = f.data
+    let contours: i32 = i16at(dt, at)
+    if contours > 0 {
+        simple_glyph(f, at, contours, p, a, b, c, d, e, g)
+        return
+    }
+    if contours == 0 {
+        return
+    }
+    let mut o: i32 = at + 10
+    let mut more: bool = true
+    while more {
+        let fl: i32 = u16at(dt, o)
+        let child: i32 = u16at(dt, o + 2)
+        o = o + 4
+        let mut tx: f64 = 0.0
+        let mut ty: f64 = 0.0
+        if (fl & 1) != 0 {
+            tx = i16at(dt, o) as f64
+            ty = i16at(dt, o + 2) as f64
+            o = o + 4
+        } else {
+            let bx: i32 = u8at(dt, o)
+            let by: i32 = u8at(dt, o + 1)
+            tx = bx as f64
+            ty = by as f64
+            if bx >= 128 {
+                tx = (bx - 256) as f64
+            }
+            if by >= 128 {
+                ty = (by - 256) as f64
+            }
+            o = o + 2
+        }
+        let mut ma: f64 = 1.0
+        let mut mb: f64 = 0.0
+        let mut mc: f64 = 0.0
+        let mut md: f64 = 1.0
+        if (fl & 8) != 0 {
+            ma = (i16at(dt, o) as f64) / 16384.0
+            md = ma
+            o = o + 2
+        } elif (fl & 64) != 0 {
+            ma = (i16at(dt, o) as f64) / 16384.0
+            md = (i16at(dt, o + 2) as f64) / 16384.0
+            o = o + 4
+        } elif (fl & 128) != 0 {
+            ma = (i16at(dt, o) as f64) / 16384.0
+            mb = (i16at(dt, o + 2) as f64) / 16384.0
+            mc = (i16at(dt, o + 4) as f64) / 16384.0
+            md = (i16at(dt, o + 6) as f64) / 16384.0
+            o = o + 8
+        }
+        if (fl & 2) == 0 {
+            tx = 0.0
+            ty = 0.0
+        }
+        glyph_into(f, child, p, a * ma + c * mb, b * ma + d * mb, a * mc + c * md, b * mc + d * md, a * tx + c * ty + e, b * tx + d * ty + g, depth + 1)
+        more = (fl & 32) != 0
+    }
+}
+
+# Adds the outline of glyph g to p with its origin at x, y on the baseline, at `size` units per em.
+export function font_outline(f: ptr<Font>, g: i32, p: ptr<Path>, x: f64, y: f64, size: f64) -> void {
+    let k: f64 = size / f.units
+    glyph_into(f, g, p, k, 0.0, 0.0, -k, x, y, 0)
+}

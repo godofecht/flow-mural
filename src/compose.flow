@@ -1,0 +1,104 @@
+# @module mural.compose
+# Puts outlines on the picture: adds a path to the raster under the current transform, then
+# paints the covered pixels through the clip with the current blend.
+
+import .canvas { Canvas }
+import .mat { Mat, mat_x, mat_y, mat_zoom }
+import .raster { raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
+import .paint { Paint, paint_span }
+import .blend { blend_span }
+import .path { Path, path_first, path_last }
+import .stroke { stroke_path, dash_path }
+
+# Paints the coverage in the raster with p and empties the raster.
+export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
+    # Between begin_clip and end_clip the outlines stay in the raster and become the clip.
+    if c.clipping {
+        return
+    }
+    if raster_empty(&c.ras) {
+        raster_done(&c.ras)
+        return
+    }
+    let y0: i32 = raster_y0(&c.ras)
+    let y1: i32 = raster_y1(&c.ras)
+    let x0: i32 = raster_x0(&c.ras)
+    let x1: i32 = raster_x1(&c.ras)
+    let mut xa: i32 = x0
+    if c.st.cx0 > xa {
+        xa = c.st.cx0
+    }
+    let mut xb: i32 = x1
+    if c.st.cx1 < xb {
+        xb = c.st.cx1
+    }
+    let sw: i32 = c.s.w
+    for y in y0 to y1 {
+        raster_row(&c.ras, y, rule, c.cov)
+        if y < c.st.cy0 or y >= c.st.cy1 or xb <= xa {
+            continue
+        }
+        paint_span(p, y, xa, xb - xa, c.row)
+        let mut mk: ptr<u8> = null
+        if c.st.mask > 0 {
+            mk = &c.mask_stack[(c.st.mask - 1) * sw * c.s.h + y * sw + xa]
+        }
+        blend_span(&c.s.px[(y * sw + xa) * 4], c.row, &c.cov[xa - x0], xb - xa, c.st.alpha, c.st.blend, mk)
+    }
+    raster_done(&c.ras)
+}
+
+# Adds the outline of p to the raster under the current transform, closing every contour.
+export function canvas_add_fill(c: ptr<Canvas>, p: ptr<Path>) -> void {
+    let m: Mat = c.st.m
+    for k in 0 to p.nc {
+        let a: i32 = path_first(p, k)
+        let b: i32 = path_last(p, k)
+        if b - a < 2 {
+            continue
+        }
+        let fx: f64 = mat_x(m, p.x[a], p.y[a])
+        let fy: f64 = mat_y(m, p.x[a], p.y[a])
+        let mut px: f64 = fx
+        let mut py: f64 = fy
+        for i in (a + 1) to b {
+            let qx: f64 = mat_x(m, p.x[i], p.y[i])
+            let qy: f64 = mat_y(m, p.x[i], p.y[i])
+            raster_line(&c.ras, px, py, qx, qy)
+            px = qx
+            py = qy
+        }
+        raster_line(&c.ras, px, py, fx, fy)
+    }
+}
+
+# Fills and strokes p with the current fill and stroke.
+export function draw_path(c: ptr<Canvas>, p: ptr<Path>) -> void {
+    if c.clipping {
+        canvas_add_fill(c, p)
+        return
+    }
+    if c.st.has_fill {
+        canvas_add_fill(c, p)
+        canvas_flush(c, &c.st.fill, c.st.rule)
+    }
+    if c.st.has_stroke and c.st.style.width > 0.0 {
+        if c.st.dash_n > 0 {
+            dash_path(p, &c.tmp, c.dash, c.st.dash_n, c.st.dash_off)
+            stroke_path(&c.tmp, c.st.m, &c.st.style, &c.ras)
+        } else {
+            stroke_path(p, c.st.m, &c.st.style, &c.ras)
+        }
+        canvas_flush(c, &c.st.stroke, FILL_NONZERO)
+    }
+}
+
+# Sets how finely the next curves are cut, from the current transform.
+export function canvas_sync(c: ptr<Canvas>) -> void {
+    let z: f64 = mat_zoom(c.st.m)
+    if z > 0.0001 {
+        c.path.tol = 0.15 / z
+    } else {
+        c.path.tol = 0.15
+    }
+}

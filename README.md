@@ -1,0 +1,183 @@
+# mural
+
+A graphics library for Flow. It draws shapes, text, gradients and effects, animates them, and
+gives a sketch controls. A sketch runs in a window, records to frames with no window, loads into a
+YUI interface as a component, and its shaders become Kahlo visuals.
+
+The name is a working name.
+
+## A sketch
+
+```flow
+import mural.base { hsl, TAU }
+import mural.sketch { Sketch, param }
+import mural.window { run }
+import mural.canvas { Canvas, background, no_fill, stroke, stroke_width }
+import mural.shapes { circle }
+
+extern {
+    function sin(x: f64) -> f64
+}
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    let speed: f64 = s.param("Speed", 1.0, 0.0, 4.0)
+    c.background(0x0b0d12)
+    c.no_fill()
+    c.stroke_width(3.0)
+    for i in 0 to 8 {
+        let k: f64 = (i as f64) / 8.0
+        c.stroke(hsl(k, 0.8, 0.6))
+        c.circle(s.width * 0.5, s.height * 0.5, 20.0 + 140.0 * k * (0.6 + 0.4 * sin(s.time * speed + k * TAU)))
+    }
+}
+
+function main() -> i32 {
+    return run(640, 400, "Rings", draw)
+}
+```
+
+`s.param` names a value. The name gets a slider in a panel that Tab shows, and a host can read and
+set it.
+
+## Running
+
+```
+bin/mural run examples/rings.flow            a window
+bin/mural watch examples/rings.flow          a window that follows edits
+bin/mural shot examples/rings.flow out.ppm   one frame, no window
+bin/mural record examples/rings.flow --frames 60 --out frames
+```
+
+It needs the `flow` command on the PATH. In another project, add this to `flow.toml`:
+
+```
+[paths]
+mural = "path/to/mural/src"
+```
+
+## In a YUI interface
+
+`bin/mural embed sketch.flow sketch.dylib` builds a library. `native/yup/mural_yup.h` loads it and
+gives the document a component and a model:
+
+```cpp
+mural::Sketch rings (yup::File ("rings.dylib"));
+mural::addSketch (document, "Rings", rings);
+```
+
+```
+Component { custom: Rings; flexGrow: 1; }
+Slider { value <=> rings.Speed; minimum: 0; maximum: 4; }
+```
+
+The slider and the sketch stay in step in both directions. Any other host can use the C interface
+in `native/mural.h`.
+
+## In Kahlo
+
+Kahlo draws live fills with shaders. A Flow shader becomes a Kahlo visual and a YUI shader:
+
+```flow
+shader fill ripple {
+    let rings: f32 = 6.0                           # param 1 to 20
+    let ink: vec4 = vec4(0.45, 0.85, 1.0, 1.0)     # param color
+    let d: f32 = length(uv - vec2(0.5))
+    let a: f32 = smoothstep(0.2, 1.0, sin(d * rings * 6.28318 - time * 4.0))
+    color = vec4(ink.rgb * a, 1.0)
+}
+```
+
+```
+bin/mural visual shaders/ripple.flow out
+bin/mural pack my.shaders "My shaders" out shaders/*.flow
+```
+
+`visual` writes `out/kahlo/Ripple.frag` for the code card in Kahlo, and `out/yui/ripple.frag` with
+`out/yui/ripple.yui` for a YUI document. `pack` writes a folder that Kahlo installs. A `let` that
+ends in `# param` becomes an input with a slider or a color well. The same file runs under
+`flow shader`.
+
+Kahlo does not run Flow sketches on its canvas today. That needs a new fill type in Kahlo that
+hosts the library from `mural embed`.
+
+## What is in it
+
+| Module | Contents |
+| --- | --- |
+| `canvas`, `shapes`, `gradients` | Fills, strokes, dashes, caps, joins, transforms, save and restore, 17 blend modes, linear, radial and conic gradients, rectangles, round rectangles, circles, arcs, pies, rings, polygons, stars and free paths |
+| `clip` | Clips from rectangles, any shapes and text, nested |
+| `text`, `font` | Two built-in faces of Barlow, any TrueType file, alignment, tracking, word wrap |
+| `anim` | 31 easings, tweens, springs, key frame tracks, stagger |
+| `fx`, `fx_color` | Blur, bloom, feedback, color split, pixelate, grade, vignette, grain, posterize, invert, CRT |
+| `widgets`, `viz`, `panel` | Knob, slider, toggle, button, XY pad, meter, scope, spectrum bars, a panel of named values, themes |
+| `sketch`, `window`, `embed` | The sketch loop, pointer and keys, named values, the window, the C interface |
+
+Pixels stay between frames in the window, in a recording and in a host. A recording is the same
+bytes on every run.
+
+## Against mgfx
+
+The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the state on
+2026-12-28.
+
+| mgfx | mural |
+| --- | --- |
+| Canvas2D: paths, fills, strokes, gradients, transforms | Done |
+| 26 composite modes | 17 |
+| Clipping | Done, and text can be a clip |
+| Path booleans, hit testing | Missing |
+| Images | PPM only. PNG is missing |
+| Shadows | Missing. Blur and bloom cover glow |
+| Fonts and text | Done for one line and wrapped text. Kerning, paragraphs, markdown and text input are missing |
+| 7 post effects | All 7, and blur, feedback, posterize and invert |
+| Easings and Tween | Done, and springs and key frame tracks |
+| About 45 control classes | 8 |
+| Theme | Dark, light and custom colors |
+| Parameters | Named values with a panel and host access |
+| SkSL runtime shaders | Flow shaders run under `flow shader`, in YUI and in Kahlo. They do not mix into the canvas |
+| Headless render, frame capture | Done |
+| Live reload | Through `flow jit --hot-reload`. Not yet tried in this project |
+| Plugin embedding | A C library, and a YUI component with a model |
+| Audio input, spectrum, beat clock | The sketch has spectrum and wave data that a host fills. Microphone input is missing |
+| MIDI, Ableton Link, video, camera, gamepad, motion | Missing |
+| Offscreen 3D, Gaussian splats | Missing |
+| Node graph editor, waveform editor | Missing |
+| WebView, dialogs, popup menus | Missing |
+| Web export, screensaver | Missing |
+| GPU canvas | Missing. The canvas runs on the CPU |
+
+Where it differs from mgfx by design:
+
+- One language. Sketches, controls and shaders are Flow.
+- An unknown name is an error. A value set by a name that does not exist is refused, and a shader
+  that uses a reserved word is rejected with its line.
+- The window and the recorder keep pixels the same way.
+- The licence is MIT.
+
+## Speed
+
+`flow run bench/frame_time.flow` draws 60 frames at 1280 by 800 pixels on the CPU. On an Apple
+silicon laptop, across runs:
+
+| Scene | Milliseconds a frame |
+| --- | --- |
+| Rings with a full-screen veil | 5 to 9 |
+| A gradient and 20 lines of text | 8 to 14 |
+| Rings and bloom | 10 to 14 |
+| Rings and blur | 12 to 17 |
+
+## Tests
+
+```
+flow test              50 checks of pixels, motion, effects, text, controls and clips
+sh tests/embed.sh      a C program loads a sketch library
+sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
+sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
+```
+
+The last two skip what is not installed.
+
+## Licence
+
+MIT. Barlow is under the SIL Open Font License, in `fonts/OFL-Barlow.txt`.

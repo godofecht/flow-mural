@@ -1,7 +1,8 @@
 # Draws one picture to a file with no window. Run: flow run examples/still.flow -- out.ppm
 import mural.base { rgb, hsl, PI, TAU }
 import mural.surface { surface_save_ppm }
-import mural.canvas { Canvas, canvas_new, begin_frame, background, save, restore, translate, rotate, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width, line_cap, line_join, dash, no_dash, fill_with, stroke_with, linear, radial, conic, blend_mode, opacity }
+import mural.canvas { Canvas, canvas_new, begin_frame, background, save, restore, translate, rotate, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width, line_cap, line_join, dash, no_dash, fill_with, stroke_with, blend_mode, opacity }
+import mural.gradients { linear, radial, conic }
 import mural.paint { stop }
 import mural.blend { BLEND_SCREEN, BLEND_NORMAL, BLEND_MULTIPLY }
 import mural.stroke { CAP_ROUND, JOIN_ROUND, JOIN_MITER, JOIN_BEVEL, CAP_SQUARE }

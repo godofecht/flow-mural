@@ -2,7 +2,8 @@
 # Shapes and free paths on a Canvas. A shape is drawn at once with the current fill and stroke.
 # A free path starts with `begin_path`, takes points and curves, and is drawn by `end_path`.
 
-import .canvas { Canvas, draw_path, canvas_sync }
+import .canvas { Canvas }
+import .compose { draw_path, canvas_sync }
 import .path { Path, path_clear, path_move, path_line, path_quad, path_cubic, path_arc, path_close, path_rect, path_ellipse, path_round_rect }
 
 extern {

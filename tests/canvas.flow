@@ -1,6 +1,7 @@
 # Pixel checks for the canvas. Each test draws into memory and reads exact values back.
 import mural.surface { Surface }
-import mural.canvas { Canvas, canvas_new, canvas_free, pixel, begin_frame, background, erase_all, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_rule, fill_with, linear, blend_mode, save, restore, translate, scale, opacity, dash, line_cap }
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, begin_frame, background, erase_all, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, fill_rule, fill_with, blend_mode, save, restore, translate, scale, opacity, dash, line_cap }
+import mural.gradients { linear }
 import mural.paint { stop }
 import mural.raster { FILL_EVENODD }
 import mural.blend { BLEND_MULTIPLY, BLEND_ADD, BLEND_ERASE }

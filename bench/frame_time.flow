@@ -1,7 +1,8 @@
 # Times the three example scenes at 1280 by 800 pixels with no window. Run: flow run bench/frame_time.flow
 import mural.base { hsl, TAU }
 import mural.sketch { Sketch, sketch_new, sketch_step }
-import mural.canvas { Canvas, background, fill, fill_a, no_fill, stroke_a, no_stroke, stroke_width, blend_mode, fill_with, linear }
+import mural.canvas { Canvas, background, fill, fill_a, no_fill, stroke_a, no_stroke, stroke_width, blend_mode, fill_with }
+import mural.gradients { linear }
 import mural.paint { stop }
 import mural.blend { BLEND_ADD, BLEND_NORMAL }
 import mural.shapes { rect, circle }

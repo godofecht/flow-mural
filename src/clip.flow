@@ -15,7 +15,8 @@
 #
 # A clip inside a clip keeps the part that both cover. Shape clips have soft edges like fills do.
 
-import .canvas { Canvas, canvas_add_fill }
+import .canvas { Canvas }
+import .compose { canvas_add_fill }
 import .path { path_clear, path_rect }
 import .mat { Mat, mat_x, mat_y }
 import .raster { FILL_NONZERO, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done }

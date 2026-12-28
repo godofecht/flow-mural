@@ -3,9 +3,11 @@
 # stroke like any other shape, and looks the same in a window and in a recording. Strings are
 # UTF-8.
 
-import .canvas { Canvas, draw_path, canvas_sync }
+import .canvas { Canvas }
+import .compose { draw_path, canvas_sync }
 import .path { Path, path_clear }
-import .font { Font, font_get, font_glyph, font_advance, font_outline }
+import .font { Font, font_get, font_glyph, font_advance }
+import .glyph { font_outline }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>

@@ -3,7 +3,8 @@
 # the sound that the sketch holds, which comes from a microphone, a host or a test.
 
 import .sketch { Sketch, spectrum_at, wave_at }
-import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, line_join, fill_with, linear }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, no_stroke, stroke_width, line_join, fill_with }
+import .gradients { linear }
 import .paint { stop }
 import .stroke { JOIN_ROUND }
 import .shapes { round_rect, rect, begin_path, move_to, line_to, end_path }

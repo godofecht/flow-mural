@@ -3,7 +3,7 @@ name = "mural"
 version = "0.1.0"
 description = "A graphics library for Flow: canvas, text, animation, effects, controls and sketches"
 license = "MIT"
-entry = "src/lib.flow"
+entry = "src/canvas.flow"
 
 [paths]
 mural = "src"
