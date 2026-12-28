@@ -1,0 +1,295 @@
+# Checks for effects, text and controls. Each one drives a sketch in memory.
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, param, param_set }
+import mural.canvas { Canvas, pixel, background, fill, no_stroke }
+import mural.shapes { rect, circle }
+import mural.text { text, text_size, text_width, text_align, ALIGN_RIGHT, ALIGN_LEFT, num }
+import mural.fx { blur, bloom, pixelate }
+import mural.fx_color { invert, posterize, grade }
+import mural.widgets { knob, slider, toggle, button, xy_pad }
+
+extern {
+    function strcmp(a: string, b: string) -> i32
+}
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+function green(v: u32) -> i32 {
+    return ((v >> 8) & 255) as i32
+}
+
+function near(a: i32, b: i32, tol: i32) -> bool {
+    return a - b <= tol and b - a <= tol
+}
+
+# The sum of red over the picture.
+function ink(c: ptr<Canvas>, w: i32, h: i32) -> i64 {
+    let mut sum: i64 = 0
+    for y in 0 to h {
+        for x in 0 to w {
+            sum = sum + (red(pixel(c, x, y)) as i64)
+        }
+    }
+    return sum
+}
+
+function dot(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.rect(40.0, 40.0, 20.0, 20.0)
+}
+
+test "blur spreads the ink and keeps its amount" {
+    for k in 0 to 3 {
+        let radii: array<f64, 3> = [3.0, 10.0, 30.0]
+        let mut s: Sketch = sketch_new(100, 100, 1.0)
+        let c: ptr<Canvas> = &s.c
+        dot(&s)
+        let before: i64 = ink(c, 100, 100)
+        expect red(pixel(c, 30, 50)) == 0
+        c.blur(radii[k])
+        let after: i64 = ink(c, 100, 100)
+        expect red(pixel(c, 38, 50)) > 0
+        # A wide blur dims the middle of the square. A narrow one does not reach it.
+        expect k == 0 or red(pixel(c, 50, 50)) < 255
+        expect red(pixel(c, 39, 50)) > 0
+        expect after > before * 93 / 100
+        expect after < before * 107 / 100
+        # A square stays the same on both sides of its middle.
+        expect near(red(pixel(c, 38, 50)), red(pixel(c, 61, 50)), 6)
+        expect near(red(pixel(c, 50, 38)), red(pixel(c, 50, 61)), 6)
+        sketch_free(&s)
+    }
+}
+
+test "bloom brightens around a bright shape and leaves the dark far side alone" {
+    let mut s: Sketch = sketch_new(200, 100, 1.0)
+    let c: ptr<Canvas> = &s.c
+    dot(&s)
+    c.bloom(0.5, 1.5, 10.0)
+    expect red(pixel(c, 50, 50)) == 255
+    expect red(pixel(c, 34, 50)) > 8
+    expect red(pixel(c, 190, 50)) == 0
+    sketch_free(&s)
+}
+
+test "invert twice gives the picture back" {
+    let mut s: Sketch = sketch_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &s.c
+    dot(&s)
+    c.invert()
+    expect red(pixel(c, 50, 50)) == 0
+    expect green(pixel(c, 50, 50)) == 255
+    c.invert()
+    expect red(pixel(c, 50, 50)) == 255
+    expect green(pixel(c, 5, 5)) == 0
+    sketch_free(&s)
+}
+
+test "pixelate makes blocks of one color" {
+    let mut s: Sketch = sketch_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &s.c
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.circle(50.0, 50.0, 30.0)
+    c.pixelate(10.0)
+    expect pixel(c, 41, 41) == pixel(c, 48, 48)
+    expect pixel(c, 21, 51) == pixel(c, 29, 59)
+    sketch_free(&s)
+}
+
+test "posterize leaves few levels" {
+    let mut s: Sketch = sketch_new(64, 8, 1.0)
+    let c: ptr<Canvas> = &s.c
+    for x in 0 to 64 {
+        c.no_stroke()
+        c.fill((x * 4) * 65536)
+        c.rect(x as f64, 0.0, 1.0, 8.0)
+    }
+    c.posterize(4)
+    let mut levels: i32 = 0
+    let mut last: i32 = -1
+    for x in 0 to 64 {
+        let v: i32 = red(pixel(c, x, 4))
+        if v != last {
+            levels = levels + 1
+            last = v
+        }
+    }
+    expect levels == 4
+    sketch_free(&s)
+}
+
+test "text measures what it draws" {
+    let mut s: Sketch = sketch_new(300, 60, 1.0)
+    let c: ptr<Canvas> = &s.c
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.text_size(24.0)
+    let w: f64 = c.text_width("Hello")
+    expect w > 40.0 and w < 80.0
+    expect c.text_width("Hello Hello") > w * 2.0
+    c.text("Hello", 20.0, 40.0)
+    let mut first: i32 = 999
+    let mut last: i32 = -1
+    for x in 0 to 300 {
+        for y in 0 to 60 {
+            if red(pixel(c, x, y)) > 128 {
+                if x < first {
+                    first = x
+                }
+                if x > last {
+                    last = x
+                }
+            }
+        }
+    }
+    expect first >= 20 and first <= 24
+    expect (last as f64) <= 20.0 + w + 1.0
+    expect (last as f64) >= 20.0 + w - 5.0
+    sketch_free(&s)
+}
+
+test "right aligned text ends at its x" {
+    let mut s: Sketch = sketch_new(300, 60, 1.0)
+    let c: ptr<Canvas> = &s.c
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.text_size(24.0)
+    c.text_align(ALIGN_RIGHT)
+    c.text("Hello", 200.0, 40.0)
+    let mut last: i32 = -1
+    for x in 0 to 300 {
+        for y in 0 to 60 {
+            if red(pixel(c, x, y)) > 128 and x > last {
+                last = x
+            }
+        }
+    }
+    expect last <= 200 and last >= 195
+    sketch_free(&s)
+}
+
+test "num writes decimals" {
+    expect strcmp(num(3.14159, 2), "3.14") == 0
+    expect strcmp(num(-2.0, 0), "-2") == 0
+    expect strcmp(num(0.5, 1), "0.5") == 0
+}
+
+test "a named value starts where it is told and stays in range" {
+    let mut s: Sketch = sketch_new(100, 100, 1.0)
+    expect s.param("Speed", 1.0, 0.0, 4.0) == 1.0
+    expect s.param_set("Speed", 9.0)
+    expect s.param("Speed", 1.0, 0.0, 4.0) == 4.0
+    expect not s.param_set("Nobody", 1.0)
+    sketch_free(&s)
+}
+
+test "a knob follows an upward drag and stops at its top" {
+    let mut s: Sketch = sketch_new(200, 200, 1.0)
+    let mut v: f64 = 0.25
+    sketch_step(&s, 0.0, 100.0, 100.0, false, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    sketch_step(&s, 0.02, 100.0, 100.0, true, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    sketch_step(&s, 0.04, 100.0, 60.0, true, 0.0)
+    let changed: bool = s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    expect changed
+    expect v > 0.3 and v < 1.0
+    sketch_step(&s, 0.06, 100.0, -900.0, true, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    expect v == 1.0
+    sketch_step(&s, 0.08, 100.0, -900.0, false, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    # Moving with the button up changes nothing.
+    sketch_step(&s, 0.10, 100.0, 150.0, false, 0.0)
+    expect not s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    expect v == 1.0
+    sketch_free(&s)
+}
+
+test "a press outside a knob leaves it alone" {
+    let mut s: Sketch = sketch_new(200, 200, 1.0)
+    let mut v: f64 = 0.25
+    sketch_step(&s, 0.0, 10.0, 10.0, false, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    sketch_step(&s, 0.02, 10.0, 10.0, true, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    sketch_step(&s, 0.04, 10.0, 180.0, true, 0.0)
+    s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+    expect v == 0.25
+    sketch_free(&s)
+}
+
+test "a double click sets a knob back to its start" {
+    let mut s: Sketch = sketch_new(200, 200, 1.0)
+    let mut v: f64 = 0.9
+    let mut t: f64 = 0.0
+    for i in 0 to 4 {
+        sketch_step(&s, t, 100.0, 100.0, i == 0 or i == 2, 0.0)
+        s.knob("Gain", &v, 0.0, 1.0, 0.5, 100.0, 100.0, 24.0)
+        t = t + 0.05
+    }
+    expect v == 0.5
+    sketch_free(&s)
+}
+
+test "a slider takes the place of the press" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let mut v: f64 = 0.0
+    sketch_step(&s, 0.0, 170.0, 54.0, false, 0.0)
+    s.slider("Mix", &v, 0.0, 10.0, 5.0, 20.0, 40.0, 200.0)
+    sketch_step(&s, 0.02, 170.0, 54.0, true, 0.0)
+    s.slider("Mix", &v, 0.0, 10.0, 5.0, 20.0, 40.0, 200.0)
+    expect v > 6.5 and v < 8.5
+    sketch_step(&s, 0.04, 900.0, 54.0, true, 0.0)
+    s.slider("Mix", &v, 0.0, 10.0, 5.0, 20.0, 40.0, 200.0)
+    expect v == 10.0
+    sketch_free(&s)
+}
+
+test "a toggle flips once for each click and a button fires once" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let mut on: bool = false
+    let mut fired: i32 = 0
+    let mut t: f64 = 0.0
+    for i in 0 to 6 {
+        # Pressed for frames 1 to 3, then let go.
+        sketch_step(&s, t, 30.0, 30.0, i >= 1 and i <= 3, 0.0)
+        s.toggle("Sync", &on, 20.0, 20.0)
+        t = t + 0.5
+    }
+    expect on
+    for i in 0 to 6 {
+        sketch_step(&s, t, 150.0, 40.0, i >= 1 and i <= 3, 0.0)
+        if s.button("Go", 120.0, 20.0, 80.0, 40.0) {
+            fired = fired + 1
+        }
+        t = t + 0.5
+    }
+    expect fired == 1
+    expect on
+    sketch_free(&s)
+}
+
+test "an xy pad reads both ways and clamps" {
+    let mut s: Sketch = sketch_new(300, 300, 1.0)
+    let mut x: f64 = 0.5
+    let mut y: f64 = 0.5
+    sketch_step(&s, 0.0, 70.0, 70.0, false, 0.0)
+    s.xy_pad(&x, &y, 20.0, 20.0, 200.0, 200.0)
+    sketch_step(&s, 0.02, 70.0, 70.0, true, 0.0)
+    s.xy_pad(&x, &y, 20.0, 20.0, 200.0, 200.0)
+    expect x > 0.2 and x < 0.3
+    sketch_step(&s, 0.04, 999.0, 999.0, true, 0.0)
+    s.xy_pad(&x, &y, 20.0, 20.0, 200.0, 200.0)
+    expect x == 1.0
+    expect y == 0.0 or y == 1.0
+    sketch_free(&s)
+}
