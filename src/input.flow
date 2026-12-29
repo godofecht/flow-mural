@@ -10,7 +10,7 @@
 # The list of an open dropdown is drawn when `dropdown` is called. Call it after the controls that
 # lie under its list.
 
-import .sketch { Sketch, hover, key_hit, key_down, K_SHIFT, K_SHIFT_RIGHT, K_DELETE, K_FORWARD_DELETE, K_RETURN, K_TAB, K_ESCAPE, K_LEFT, K_RIGHT, K_UP, K_DOWN }
+import .sketch { Sketch, hover, key_hit, key_down, K_SHIFT, K_SHIFT_RIGHT, K_DELETE, K_FORWARD_DELETE, K_RETURN, K_TAB, K_ESCAPE, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_OPTION, K_OPTION_RIGHT }
 import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width }
 import .shapes { rect, round_rect, triangle }
 import .clip { clip_rect }
@@ -22,6 +22,7 @@ import .controls { names_count, names_at }
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function strlen(s: string) -> i64
+    function mural_key_text(code: i32, shift: i32, option: i32, out: ptr<u8>, cap: i32) -> i32
     function sin(x: f64) -> f64
 }
 
@@ -71,6 +72,52 @@ function head_of(buf: ptr<u8>, n: i32) -> string {
     return part as string
 }
 
+# The first byte of the character that holds byte i. A text is UTF-8, and the caret stays
+# between whole characters.
+function char_start(buf: ptr<u8>, i: i32) -> i32 {
+    let mut k: i32 = i
+    while k > 0 and ((buf[k] as i32) & 0xC0) == 0x80 {
+        k = k - 1
+    }
+    return k
+}
+
+# The byte after the character that starts at i.
+function char_end(buf: ptr<u8>, i: i32, n: i32) -> i32 {
+    let mut k: i32 = i + 1
+    while k < n and ((buf[k] as i32) & 0xC0) == 0x80 {
+        k = k + 1
+    }
+    return k
+}
+
+# Takes the bytes from `from` up to `until` out of a text of n bytes. Returns the new length.
+function cut(buf: ptr<u8>, from: i32, until: i32, n: i32) -> i32 {
+    let gone: i32 = until - from
+    for i in from to (n - gone + 1) {
+        buf[i] = buf[i + gone]
+    }
+    return n - gone
+}
+
+# Puts the bytes a key types into s.typed and returns how many. In a window the keyboard layout
+# in use decides. With no window, and where the layout cannot be read, it is the US table of
+# `key_char`, so a recording is the same on every machine.
+function key_bytes(s: ptr<Sketch>, code: i32, shift: bool, option: bool) -> i32 {
+    if s.window != null {
+        let n: i32 = mural_key_text(code, if shift { 1 } else { 0 }, if option { 1 } else { 0 }, s.typed, 4)
+        if n >= 0 {
+            return n
+        }
+    }
+    let ch: i32 = key_char(code, shift)
+    if ch == 0 {
+        return 0
+    }
+    s.typed[0] = ch as u8
+    return 1
+}
+
 # Applies the keys of this frame to a text of at most cap - 1 bytes. Returns true when it changed.
 function type_into(s: ptr<Sketch>, buf: ptr<u8>, cap: i32) -> bool {
     let mut n: i32 = strlen(buf as string) as i32
@@ -80,42 +127,40 @@ function type_into(s: ptr<Sketch>, buf: ptr<u8>, cap: i32) -> bool {
     let mut changed: bool = false
     let shift: bool = s.key_down(K_SHIFT) or s.key_down(K_SHIFT_RIGHT)
     if s.key_hit(K_LEFT) and s.caret > 0 {
-        s.caret = s.caret - 1
+        s.caret = char_start(buf, s.caret - 1)
     }
     if s.key_hit(K_RIGHT) and s.caret < n {
-        s.caret = s.caret + 1
+        s.caret = char_end(buf, s.caret, n)
     }
     if s.key_hit(K_DELETE) and s.caret > 0 {
-        for i in (s.caret - 1) to n {
-            buf[i] = buf[i + 1]
-        }
-        s.caret = s.caret - 1
-        n = n - 1
+        let from: i32 = char_start(buf, s.caret - 1)
+        n = cut(buf, from, s.caret, n)
+        s.caret = from
         changed = true
     }
     if s.key_hit(K_FORWARD_DELETE) and s.caret < n {
-        for i in s.caret to n {
-            buf[i] = buf[i + 1]
-        }
-        n = n - 1
+        n = cut(buf, s.caret, char_end(buf, s.caret, n), n)
         changed = true
     }
+    let option: bool = s.key_down(K_OPTION) or s.key_down(K_OPTION_RIGHT)
     for code in 0 to 51 {
         if not s.key_hit(code) {
             continue
         }
-        let ch: i32 = key_char(code, shift)
-        if ch == 0 or n >= cap - 1 {
+        let count: i32 = key_bytes(s, code, shift, option)
+        if count == 0 or n + count > cap - 1 {
             continue
         }
-        let mut i: i32 = n + 1
-        while i > s.caret {
-            buf[i] = buf[i - 1]
+        let mut i: i32 = n + count
+        while i >= s.caret + count {
+            buf[i] = buf[i - count]
             i = i - 1
         }
-        buf[s.caret] = ch as u8
-        s.caret = s.caret + 1
-        n = n + 1
+        for k in 0 to count {
+            buf[s.caret + k] = s.typed[k]
+        }
+        s.caret = s.caret + count
+        n = n + count
         changed = true
     }
     return changed
@@ -139,6 +184,9 @@ export function text_field(s: ptr<Sketch>, label: string, buf: ptr<u8>, cap: i32
         let mut best: i32 = n
         let mut near: f64 = 1000000.0
         for i in 0 to (n + 1) {
+            if i < n and ((buf[i] as i32) & 0xC0) == 0x80 {
+                continue
+            }
             let mut d: f64 = x + 8.0 + c.text_width(head_of(buf, i)) - s.mouse_x
             if d < 0.0 {
                 d = -d

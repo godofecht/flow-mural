@@ -1,0 +1,148 @@
+# @module mural.midi
+# Notes and controllers from MIDI keyboards and control surfaces.
+#
+#     let mut m: Midi = midi_open(&s)
+#     while s.frame() {
+#         m.midi_poll()
+#         let cutoff: f64 = m.midi_cc(74)          # 0 to 1
+#         if m.midi_note(60) > 0.0 { ... }         # middle C is held, with its velocity
+#     }
+#
+# `midi_open` listens to every source the system has. On macOS that is CoreMIDI. Where there is
+# no MIDI the calls still work and nothing arrives. `midi_take` applies one message by hand, for
+# a host that has its own MIDI and for tests.
+
+import .sketch { Sketch }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function mural_midi_open() -> i32
+    function mural_midi_read(out: ptr<u8>) -> i32
+    function mural_midi_close() -> void
+}
+
+export const MIDI_NOTE_OFF: i32 = 0x80
+export const MIDI_NOTE_ON: i32 = 0x90
+export const MIDI_CONTROL: i32 = 0xB0
+export const MIDI_BEND: i32 = 0xE0
+
+export struct Midi {
+    # Sources that were found. -1 when the system gave no MIDI client.
+    sources: i32,
+    # Velocity of each held note, 0 when it is up. 128 bytes.
+    notes: ptr<u8>,
+    # Last value of each controller. 128 bytes.
+    controls: ptr<u8>,
+    # Pitch bend from -1 to 1.
+    bend: f64,
+    # The note that went down last, and -1 before any did.
+    last_note: i32,
+    # Notes that went down in the last poll.
+    hits: i32,
+    # Notes held now.
+    held: i32,
+    msg: ptr<u8>
+}
+
+function midi_blank(sources: i32) -> Midi {
+    return Midi {
+        sources: sources,
+        notes: calloc(128, 1) as ptr<u8>,
+        controls: calloc(128, 1) as ptr<u8>,
+        bend: 0.0,
+        last_note: -1,
+        hits: 0,
+        held: 0,
+        msg: calloc(4, 1) as ptr<u8>
+    }
+}
+
+# Listens to every MIDI source. A sketch with no window, and one that is being recorded, gets a
+# Midi that listens to nothing, so the frames are the same on every machine.
+export function midi_open(s: ptr<Sketch>) -> Midi {
+    if not s.live {
+        return midi_blank(0)
+    }
+    return midi_blank(mural_midi_open())
+}
+
+# A Midi that listens to nothing. Feed it with `midi_take`.
+export function midi_new() -> Midi {
+    return midi_blank(0)
+}
+
+# Applies one message: a status byte and two data bytes. The channel is ignored, so every
+# channel plays the same notes.
+export function midi_take(m: ptr<Midi>, status: i32, d1: i32, d2: i32) -> void {
+    let kind: i32 = status & 0xF0
+    let a: i32 = d1 & 127
+    let b: i32 = d2 & 127
+    if kind == MIDI_NOTE_ON and b > 0 {
+        if m.notes[a] == 0 {
+            m.held = m.held + 1
+        }
+        m.notes[a] = b as u8
+        m.last_note = a
+        m.hits = m.hits + 1
+    } elif kind == MIDI_NOTE_OFF or kind == MIDI_NOTE_ON {
+        # A note on with velocity 0 is a note off.
+        if m.notes[a] != 0 {
+            m.held = m.held - 1
+        }
+        m.notes[a] = 0
+    } elif kind == MIDI_CONTROL {
+        m.controls[a] = b as u8
+        # All notes off, and all sound off.
+        if a == 123 or a == 120 {
+            for i in 0 to 128 {
+                m.notes[i] = 0
+            }
+            m.held = 0
+        }
+    } elif kind == MIDI_BEND {
+        let v: i32 = (b << 7) | a
+        m.bend = ((v - 8192) as f64) / 8192.0
+    }
+}
+
+# Takes in what arrived since the last poll. Returns the number of messages.
+export function midi_poll(m: ptr<Midi>) -> i32 {
+    m.hits = 0
+    let mut n: i32 = 0
+    while mural_midi_read(m.msg) != 0 {
+        midi_take(m, m.msg[0] as i32, m.msg[1] as i32, m.msg[2] as i32)
+        n = n + 1
+    }
+    return n
+}
+
+# Velocity of a held note from 0 to 1, and 0 when it is up.
+export function midi_note(m: ptr<Midi>, note: i32) -> f64 {
+    if note < 0 or note > 127 {
+        return 0.0
+    }
+    return (m.notes[note] as f64) / 127.0
+}
+
+# Last value of a controller from 0 to 1.
+export function midi_cc(m: ptr<Midi>, control: i32) -> f64 {
+    if control < 0 or control > 127 {
+        return 0.0
+    }
+    return (m.controls[control] as f64) / 127.0
+}
+
+# Stops listening and gives the memory back.
+export function midi_close(m: ptr<Midi>) -> void {
+    if m.sources != 0 {
+        mural_midi_close()
+    }
+    free(m.notes as ptr<void>)
+    free(m.controls as ptr<void>)
+    free(m.msg as ptr<void>)
+    m.notes = null
+    m.controls = null
+    m.msg = null
+    m.sources = 0
+}

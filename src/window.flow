@@ -17,6 +17,7 @@
 # `flow jit --hot-reload` an edit to the draw function shows while the window stays open.
 
 import "stdlib/gfx.flow"
+import "stdlib/gfx_gpu.flow"
 import .sketch { Sketch, sketch_new, sketch_step, sketch_resize, K_TAB }
 import .surface { surface_to_rgb }
 import .panel { panel_draw }
@@ -24,11 +25,15 @@ import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
+    function usleep(us: i32) -> i32
 }
 
 # Opens a window of w by h points.
 export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
     let g: Gfx = gfx_open_hidpi(w, h, title, 0)
+    # Frames go to the screen through Metal where the window has it. FLOW_GFX_PRESENT=cpu
+    # keeps the CPU copy.
+    let _gpu: bool = gfx_present_gpu(g, true)
     let m: GfxMetrics = gfx_metrics(g)
     let mut scale: f64 = m.scale
     if scale < 1.0 {
@@ -36,6 +41,10 @@ export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
     }
     let mut s: Sketch = sketch_new(w, h, scale)
     s.window = g.ctx
+    # The recorder's clock moves only when a frame is shown, so it stands still across a sleep.
+    let before: f64 = gfx_time_ms(g)
+    usleep(3000)
+    s.live = gfx_time_ms(g) > before
     s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
     return s
 }
@@ -61,15 +70,15 @@ export function frame(s: ptr<Sketch>) -> bool {
         gfx_close(g)
         return false
     }
-    # A move to a display with another density gives the window other pixels.
+    # The window can get other pixels: a move to a display with another density, or a window
+    # manager that gives it another size. The sketch follows, once for each change.
     let m: GfxMetrics = gfx_metrics(g)
-    if m.width > 0 and m.scale >= 1.0 and (m.width != s.c.s.w or m.height != s.c.s.h) {
-        sketch_resize(s, s.width as i32, s.height as i32, m.scale)
-        if s.c.s.w == m.width and s.c.s.h == m.height {
-            s.rgb = big_new((m.width as i64) * (m.height as i64) * 3)
-        } else {
-            s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
-        }
+    if m.width > 0 and m.scale >= 1.0 and (m.width != s.c.s.w or m.height != s.c.s.h) and m.generation != s.fit {
+        s.fit = m.generation
+        let pw: i32 = ((m.width as f64) / m.scale + 0.5) as i32
+        let ph: i32 = ((m.height as f64) / m.scale + 0.5) as i32
+        sketch_resize(s, pw, ph, m.scale)
+        s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
     }
     let now: f64 = gfx_time_ms(g)
     if s.start_ms < 0.0 {
@@ -101,6 +110,14 @@ export function run(w: i32, h: i32, title: string, draw: (ptr<Sketch>) -> void) 
         draw(&s)
     }
     return 0
+}
+
+# Frames the GPU has put on screen. 0 where the window presents on the CPU, and in a recording.
+export function gpu_frames(s: ptr<Sketch>) -> i32 {
+    if s.window == null {
+        return 0
+    }
+    return gfx_gpu_frames(Gfx { ctx: s.window })
 }
 
 # Frames for each second. The default is 60.

@@ -1,0 +1,43 @@
+# How fast a window shows frames, and how many of them went through the GPU.
+# Window:  flow gfx bench/present.flow
+# FLOW_GFX_PRESENT=cpu gives the CPU copy to compare with. FLOW_GFX_HIDDEN=1 keeps the window
+# off the screen.
+import "stdlib/gfx.flow"
+import "stdlib/gfx_gpu.flow"
+import mural.sketch { Sketch }
+import mural.window { sketch_open, frame, frame_rate, gpu_frames, quit }
+import mural.canvas { Canvas, background, fill, no_stroke }
+import mural.shapes { circle }
+
+extern {
+    function printf(fmt: string, ...) -> i32
+}
+
+const FRAMES: i32 = 240
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_open(1280, 800, "Present")
+    # Faster than any display, so the time is the cost of a frame.
+    frame_rate(&s, 1000)
+    let g: Gfx = Gfx { ctx: s.window }
+    let mut start: f64 = 0.0
+    let mut n: i32 = 0
+    while frame(&s) {
+        let c: ptr<Canvas> = &s.c
+        c.background(0x10121a)
+        c.no_stroke()
+        c.fill(0xe84a8a)
+        c.circle(120.0 + (n as f64) * 4.0, 400.0, 90.0)
+        # The first frames pay for the window and the shaders.
+        if n == 30 {
+            start = gfx_time_ms(g)
+        }
+        n = n + 1
+        if n == FRAMES + 30 {
+            let each: f64 = (gfx_time_ms(g) - start) / (FRAMES as f64)
+            printf("%d x %d pixels, %d frames, %d through the GPU, %.2f ms a frame\n", s.c.s.w, s.c.s.h, n, gpu_frames(&s), each)
+            quit(&s)
+        }
+    }
+    return 0
+}

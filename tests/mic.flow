@@ -1,0 +1,17 @@
+# Checks for the microphone: a sketch with no window gets one that stays silent and never opens
+# the input device.
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step }
+import mural.mic { Mic, mic_open, mic_listen, mic_close }
+
+test "a sketch with no window gets a silent microphone" {
+    let mut s: Sketch = sketch_new(100, 60, 1.0)
+    let mut m: Mic = mic_open(&s)
+    expect not m.on
+    sketch_step(&s, 0.02, 0.0, 0.0, false, 0.0)
+    expect m.mic_listen(&s) == 0
+    expect s.loudness == 0.0
+    m.mic_close()
+    # Closing twice does no harm.
+    m.mic_close()
+    sketch_free(&s)
+}

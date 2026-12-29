@@ -10,3 +10,7 @@ mural = "src"
 
 [test]
 paths = ["tests"]
+
+[native]
+sources = ["native/mural_native.c"]
+frameworks = ["CoreMIDI", "Carbon", "CoreFoundation"]

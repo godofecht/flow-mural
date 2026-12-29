@@ -32,6 +32,8 @@ export const K_TAB: i32 = 48
 export const K_SPACE: i32 = 49
 export const K_SHIFT: i32 = 56
 export const K_SHIFT_RIGHT: i32 = 60
+export const K_OPTION: i32 = 58
+export const K_OPTION_RIGHT: i32 = 61
 export const K_DELETE: i32 = 51
 export const K_ESCAPE: i32 = 53
 export const K_FORWARD_DELETE: i32 = 117
@@ -78,6 +80,12 @@ export struct Sketch {
     fps: i32,
     start_ms: f64,
     wheel_total: i32,
+    # The window size the sketch last followed.
+    fit: i32,
+    # True in a window with a real clock. False with no window and in a recording.
+    live: bool,
+    # The bytes the last key typed.
+    typed: ptr<u8>,
     open: bool,
     panel: bool,
     ui_active: i32,
@@ -129,6 +137,9 @@ export function sketch_new(w: i32, h: i32, scale: f64) -> Sketch {
         fps: 60,
         start_ms: -1.0,
         wheel_total: 0,
+        fit: -1,
+        live: false,
+        typed: calloc(8, 1) as ptr<u8>,
         open: true,
         panel: false,
         ui_active: 0,
@@ -145,6 +156,7 @@ export function sketch_free(s: ptr<Sketch>) -> void {
     free(s.keys as ptr<void>)
     free(s.keys_was as ptr<void>)
     free(s.keys_hit as ptr<void>)
+    free(s.typed as ptr<void>)
     free(s.param_names as ptr<void>)
     free(s.wait_names as ptr<void>)
     free(s.wait_value as ptr<void>)

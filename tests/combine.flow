@@ -1,0 +1,127 @@
+# Checks for combined shapes: union, overlap, difference and xor, through a clip, and that a
+# plain fill is the same as before.
+import mural.canvas { Canvas, canvas_new, canvas_free, pixel, background, fill, fill_a, no_stroke, save, restore }
+import mural.shapes { rect, circle }
+import mural.clip { clip_rect }
+import mural.combine { combine_begin, combine_with, combine_end, OP_UNION, OP_INTERSECT, OP_SUBTRACT, OP_XOR }
+
+function red(p: u32) -> i32 {
+    return ((p >> 16) & 255) as i32
+}
+
+# Two squares of 40 that share the columns 40 to 60: one from 20, one from 40.
+function two_squares(c: ptr<Canvas>, op: i32) -> void {
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.combine_begin()
+    c.rect(20.0, 20.0, 40.0, 40.0)
+    c.combine_with(op)
+    c.rect(40.0, 20.0, 40.0, 40.0)
+    c.combine_end()
+}
+
+test "a union covers both shapes once" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    # Half see-through: a place painted twice would be brighter.
+    c.fill_a(0xff0000, 0.5)
+    c.combine_begin()
+    c.rect(20.0, 20.0, 40.0, 40.0)
+    c.combine_with(OP_UNION)
+    c.rect(40.0, 20.0, 40.0, 40.0)
+    c.combine_end()
+    let left: i32 = red(pixel(c, 30, 40))
+    expect left > 120 and left < 135
+    expect red(pixel(c, 50, 40)) == left and red(pixel(c, 70, 40)) == left
+    expect red(pixel(c, 10, 40)) == 0 and red(pixel(c, 90, 40)) == 0
+    canvas_free(&cv)
+}
+
+test "an intersection keeps what both cover" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    two_squares(&cv, OP_INTERSECT)
+    expect red(pixel(&cv, 30, 40)) == 0 and red(pixel(&cv, 70, 40)) == 0
+    expect red(pixel(&cv, 50, 40)) == 255
+    expect red(pixel(&cv, 50, 10)) == 0
+    canvas_free(&cv)
+}
+
+test "an intersection of two circles leaves out what only the first covers" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.combine_begin()
+    c.circle(40.0, 40.0, 25.0)
+    c.combine_with(OP_INTERSECT)
+    c.circle(60.0, 40.0, 25.0)
+    c.combine_end()
+    expect red(pixel(c, 50, 40)) == 255
+    # Inside the first circle and inside the box both share, outside the second circle.
+    expect red(pixel(c, 38, 21)) == 0
+    canvas_free(&cv)
+}
+
+test "a subtraction cuts the second shape out of the first" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    two_squares(&cv, OP_SUBTRACT)
+    expect red(pixel(&cv, 30, 40)) == 255
+    expect red(pixel(&cv, 50, 40)) == 0 and red(pixel(&cv, 70, 40)) == 0
+    canvas_free(&cv)
+}
+
+test "an xor keeps what only one covers" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    two_squares(&cv, OP_XOR)
+    expect red(pixel(&cv, 30, 40)) == 255 and red(pixel(&cv, 70, 40)) == 255
+    expect red(pixel(&cv, 50, 40)) == 0
+    canvas_free(&cv)
+}
+
+test "a side with no shapes counts as empty" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.combine_begin()
+    c.combine_with(OP_UNION)
+    c.rect(40.0, 20.0, 40.0, 40.0)
+    c.combine_end()
+    expect red(pixel(c, 60, 40)) == 255
+    c.background(0x000000)
+    c.combine_begin()
+    c.rect(20.0, 20.0, 40.0, 40.0)
+    c.combine_with(OP_INTERSECT)
+    c.combine_end()
+    expect red(pixel(c, 40, 40)) == 0
+    # Drawing after a combine is plain drawing again.
+    c.rect(0.0, 0.0, 10.0, 10.0)
+    expect red(pixel(c, 5, 5)) == 255
+    canvas_free(&cv)
+}
+
+test "a combined shape stays inside the clip" {
+    let mut cv: Canvas = canvas_new(100, 80, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xff0000)
+    c.save()
+    c.clip_rect(0.0, 0.0, 100.0, 40.0)
+    c.combine_begin()
+    c.circle(50.0, 40.0, 30.0)
+    c.combine_with(OP_SUBTRACT)
+    c.circle(50.0, 40.0, 10.0)
+    c.combine_end()
+    c.restore()
+    # In the ring and inside the clip, in the hole, and in the ring below the clip.
+    expect red(pixel(c, 50, 20)) == 255
+    expect red(pixel(c, 50, 36)) == 0
+    expect red(pixel(c, 50, 60)) == 0
+    canvas_free(&cv)
+}

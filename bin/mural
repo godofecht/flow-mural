@@ -101,8 +101,8 @@ WRAP
     cc -O2 -w -fPIC -c -o "$obj" "$csrc"
     nm -u "$obj" | sed -n 's/.*[ _]\(flow_gfx_[A-Za-z0-9_]*\)$/long \1(void) { return 0; }/p' | sort -u >"$stub"
     case $(uname) in
-        Darwin) cc -O2 -w -dynamiclib -o "$out" "$obj" "$stub" ;;
-        *) cc -O2 -w -shared -fPIC -o "$out" "$obj" "$stub" -lm ;;
+        Darwin) cc -O2 -w -dynamiclib -o "$out" "$obj" "$stub" "$here/native/mural_native.c" -framework CoreMIDI -framework Carbon -framework CoreFoundation ;;
+        *) cc -O2 -w -shared -fPIC -o "$out" "$obj" "$stub" "$here/native/mural_native.c" -lm ;;
     esac
     rm -f "$obj" "$stub"
     rm -f "$csrc" ;;

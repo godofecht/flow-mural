@@ -1,0 +1,186 @@
+# @module mural.combine
+# Shapes combined: the union, the overlap, the difference and the parts that do not overlap.
+#
+#     c.combine_begin()
+#     c.circle(120.0, 100.0, 60.0)           # the first shapes
+#     c.combine_with(OP_SUBTRACT)
+#     c.circle(160.0, 100.0, 60.0)           # the second shapes
+#     c.combine_end()                        # a crescent, in the current fill
+#
+# Each side can hold any number of shapes, and text. The result is filled with the current fill,
+# through the clip and with the current blend. It has no stroke. The sides are combined by how
+# much of each pixel they cover, so edges are as soft as those of a fill.
+
+import .canvas { Canvas, ink_add }
+import .mem { big_new, big_free }
+import .compose { canvas_paint_row }
+import .raster { raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+}
+
+# What either side covers.
+export const OP_UNION: i32 = 0
+# What both sides cover.
+export const OP_INTERSECT: i32 = 1
+# The first side with the second cut out.
+export const OP_SUBTRACT: i32 = 2
+# What one side covers and the other does not.
+export const OP_XOR: i32 = 3
+
+# Starts a combine. Until `combine_with`, shapes and text make up the first side and draw nothing.
+export function combine_begin(c: ptr<Canvas>) -> void {
+    if c.clipping or c.comb_stage != 0 {
+        return
+    }
+    raster_done(&c.ras)
+    c.clipping = true
+    c.comb_stage = 1
+}
+
+# Ends the first side and names what to do with the second.
+export function combine_with(c: ptr<Canvas>, op: i32) -> void {
+    if c.comb_stage != 1 {
+        return
+    }
+    c.comb_op = op
+    c.comb_stage = 2
+    c.cax0 = 0
+    c.cay0 = 0
+    c.cax1 = 0
+    c.cay1 = 0
+    if raster_empty(&c.ras) {
+        raster_done(&c.ras)
+        return
+    }
+    c.cax0 = raster_x0(&c.ras)
+    c.cay0 = raster_y0(&c.ras)
+    c.cax1 = raster_x1(&c.ras)
+    c.cay1 = raster_y1(&c.ras)
+    let w: i32 = c.cax1 - c.cax0
+    c.comb_a = big_new((w as i64) * ((c.cay1 - c.cay0) as i64))
+    for y in c.cay0 to c.cay1 {
+        raster_row(&c.ras, y, c.st.rule, c.cov)
+        let line: ptr<u8> = &c.comb_a[(y - c.cay0) * w]
+        for x in 0 to w {
+            line[x] = (c.cov[x] * 255.0 + 0.5) as u8
+        }
+    }
+    raster_done(&c.ras)
+}
+
+function lower(a: i32, b: i32) -> i32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+function upper(a: i32, b: i32) -> i32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+# Ends the second side and fills the result.
+export function combine_end(c: ptr<Canvas>) -> void {
+    if c.comb_stage == 0 {
+        return
+    }
+    let stage: i32 = c.comb_stage
+    c.comb_stage = 0
+    c.clipping = false
+    if stage == 1 {
+        # No `combine_with`: there is one side, and nothing to combine it with.
+        raster_done(&c.ras)
+        return
+    }
+    let op: i32 = c.comb_op
+    let has_a: bool = c.comb_a != null
+    let has_b: bool = not raster_empty(&c.ras)
+    let mut bx0: i32 = 0
+    let mut by0: i32 = 0
+    let mut bx1: i32 = 0
+    let mut by1: i32 = 0
+    if has_b {
+        bx0 = raster_x0(&c.ras)
+        by0 = raster_y0(&c.ras)
+        bx1 = raster_x1(&c.ras)
+        by1 = raster_y1(&c.ras)
+    }
+    # The box the result can touch.
+    let mut rx0: i32 = c.cax0
+    let mut ry0: i32 = c.cay0
+    let mut rx1: i32 = c.cax1
+    let mut ry1: i32 = c.cay1
+    if op == OP_INTERSECT {
+        rx0 = upper(rx0, bx0)
+        ry0 = upper(ry0, by0)
+        rx1 = lower(rx1, bx1)
+        ry1 = lower(ry1, by1)
+    } elif op != OP_SUBTRACT and has_b {
+        if has_a {
+            rx0 = lower(rx0, bx0)
+            ry0 = lower(ry0, by0)
+            rx1 = upper(rx1, bx1)
+            ry1 = upper(ry1, by1)
+        } else {
+            rx0 = bx0
+            ry0 = by0
+            rx1 = bx1
+            ry1 = by1
+        }
+    }
+    rx0 = upper(rx0, c.st.cx0)
+    ry0 = upper(ry0, c.st.cy0)
+    rx1 = lower(rx1, c.st.cx1)
+    ry1 = lower(ry1, c.st.cy1)
+    let draws: bool = c.st.has_fill and rx1 > rx0 and ry1 > ry0
+    let mut out: ptr<f64> = null
+    if draws {
+        ink_add(c, rx0, ry0, rx1, ry1)
+        out = calloc((rx1 - rx0 + 4) as i64, 8) as ptr<f64>
+    }
+    let aw: i32 = c.cax1 - c.cax0
+    # Every row of the second side is read, so the raster ends empty.
+    let from: i32 = if has_b { lower(by0, ry0) } else { ry0 }
+    let until: i32 = if has_b { upper(by1, ry1) } else { ry1 }
+    for y in from to until {
+        let b_row: bool = has_b and y >= by0 and y < by1
+        if b_row {
+            raster_row(&c.ras, y, c.st.rule, c.cov)
+        }
+        if not draws or y < ry0 or y >= ry1 {
+            continue
+        }
+        let a_row: bool = has_a and y >= c.cay0 and y < c.cay1
+        for x in rx0 to rx1 {
+            let mut a: f64 = 0.0
+            if a_row and x >= c.cax0 and x < c.cax1 {
+                a = (c.comb_a[(y - c.cay0) * aw + (x - c.cax0)] as f64) / 255.0
+            }
+            let mut b: f64 = 0.0
+            if b_row and x >= bx0 and x < bx1 {
+                b = c.cov[x - bx0]
+            }
+            let mut v: f64 = a + b - a * b
+            if op == OP_INTERSECT {
+                v = a * b
+            } elif op == OP_SUBTRACT {
+                v = a * (1.0 - b)
+            } elif op == OP_XOR {
+                v = a + b - 2.0 * a * b
+            }
+            out[x - rx0] = v
+        }
+        canvas_paint_row(c, &c.st.fill, y, rx0, rx1, out)
+    }
+    raster_done(&c.ras)
+    if out != null {
+        free(out as ptr<void>)
+    }
+    c.comb_a = big_free(c.comb_a)
+}

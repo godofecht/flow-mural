@@ -1,0 +1,58 @@
+# Sound from the microphone and notes from a MIDI keyboard, under a moon cut from two circles.
+# Window:  flow gfx examples/live.flow
+# The system asks for the microphone the first time. In a recording there is no sound and no
+# MIDI, so the frames show the still picture.
+import mural.base { hsl }
+import mural.sketch { Sketch }
+import mural.window { sketch_open, frame }
+import mural.canvas { Canvas, background, fill, fill_a, no_stroke }
+import mural.shapes { circle, round_rect }
+import mural.text { text, text_size }
+import mural.combine { combine_begin, combine_with, combine_end, OP_SUBTRACT }
+import mural.viz { scope, spectrum_bars }
+import mural.mic { Mic, mic_open, mic_listen, mic_close }
+import mural.midi { Midi, midi_open, midi_poll, midi_note, midi_cc, midi_close }
+
+function draw(s: ptr<Sketch>, m: ptr<Midi>) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.background(0x0e1018)
+    c.no_stroke()
+    # The moon grows with the loudness. Controller 1, the mod wheel, turns its colour.
+    c.fill(hsl(40.0 + m.midi_cc(1) * 280.0, 0.7, 0.72))
+    let r: f64 = 46.0 + s.loudness * 30.0
+    c.combine_begin()
+    c.circle(92.0, 92.0, r)
+    c.combine_with(OP_SUBTRACT)
+    c.circle(92.0 + r * 0.45, 92.0 - r * 0.2, r * 0.9)
+    c.combine_end()
+    s.spectrum_bars(190.0, 30.0, 420.0, 130.0, 48)
+    s.scope(190.0, 180.0, 420.0, 70.0)
+    # Four octaves from C2. A held note lights its bar by its velocity.
+    for i in 0 to 48 {
+        let v: f64 = m.midi_note(36 + i)
+        let x: f64 = 30.0 + (i as f64) * 12.1
+        c.fill_a(0x8fa4ff, 0.15 + v * 0.85)
+        c.round_rect(x, 330.0 - v * 50.0, 9.0, 20.0 + v * 50.0, 3.0)
+    }
+    c.fill(0x8d93a6)
+    c.text_size(12.0)
+    if m.sources > 0 {
+        c.text("MIDI in", 30.0, 380.0)
+    } else {
+        c.text("no MIDI source", 30.0, 380.0)
+    }
+}
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_open(640, 400, "Live")
+    let mut mic: Mic = mic_open(&s)
+    let mut m: Midi = midi_open(&s)
+    while s.frame() {
+        mic.mic_listen(&s)
+        m.midi_poll()
+        draw(&s, &m)
+    }
+    mic.mic_close()
+    m.midi_close()
+    return 0
+}

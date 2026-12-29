@@ -1,0 +1,94 @@
+# @module mural.mic
+# Sound from the microphone, or whatever the system's input device is.
+#
+#     let mut mic: Mic = mic_open(&s)
+#     while s.frame() {
+#         mic.mic_listen(&s)
+#         s.spectrum_bars(20.0, 20.0, 512.0, 200.0, 64)
+#     }
+#
+# `mic_listen` takes what arrived since the last frame and feeds it to the sketch, so `s.wave`,
+# `s.spectrum` and `s.loudness` follow the room. The system asks the person for permission the
+# first time. With no input device nothing arrives. In a recording the device is never opened, so
+# the frames are the same on every run.
+
+import "stdlib/audio/io.flow"
+import .sketch { Sketch }
+import .sound { Sound, sound_new, sound_feed, sound_free }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+}
+
+const MIC_RATE: i32 = 48000
+# The most samples one frame takes in: a quarter of a second.
+const MIC_CHUNK: i32 = 12000
+
+export struct Mic {
+    dev: AudioDevice,
+    snd: Sound,
+    buf: ptr<f32>,
+    # True while the input device runs.
+    on: bool
+}
+
+# Opens the input device with one channel at 48 kHz and starts it. A sketch with no window, and
+# one that is being recorded, gets a microphone that stays silent.
+export function mic_open(s: ptr<Sketch>) -> Mic {
+    let mut dev: AudioDevice = AudioDevice { raw: null, has_input: false, has_output: false }
+    let mut on: bool = false
+    if s.live {
+        dev = audio_device_open(audio_device_config(MIC_RATE, 1, 512, true, false))
+        if audio_device_ok(dev) and dev.has_input {
+            on = audio_device_start(dev) == AUDIO_OK
+        }
+    }
+    return Mic {
+        dev: dev,
+        snd: sound_new(),
+        buf: calloc(MIC_CHUNK as i64, 4) as ptr<f32>,
+        on: on
+    }
+}
+
+# Feeds the sketch what the device captured since the last call. Returns the number of samples.
+export function mic_listen(m: ptr<Mic>, s: ptr<Sketch>) -> i32 {
+    if not m.on {
+        return 0
+    }
+    let mut total: i32 = 0
+    let mut ready: i32 = audio_available_read(m.dev)
+    while ready > 0 and total < MIC_RATE {
+        let mut want: i32 = ready
+        if want > MIC_CHUNK {
+            want = MIC_CHUNK
+        }
+        let got: i32 = audio_read_f32(m.dev, m.buf, want)
+        if got <= 0 {
+            break
+        }
+        sound_feed(&m.snd, s, m.buf, got, MIC_RATE as f64)
+        total = total + got
+        ready = audio_available_read(m.dev)
+    }
+    return total
+}
+
+# Stops the device and gives the memory back.
+export function mic_close(m: ptr<Mic>) -> void {
+    if m.buf == null {
+        return
+    }
+    if m.on {
+        let _s: i32 = audio_device_stop(m.dev)
+        m.on = false
+    }
+    if audio_device_ok(m.dev) {
+        audio_device_close(m.dev)
+        m.dev = AudioDevice { raw: null, has_input: false, has_output: false }
+    }
+    sound_free(&m.snd)
+    free(m.buf as ptr<void>)
+    m.buf = null
+}

@@ -84,6 +84,15 @@ export struct Canvas {
     idle_prev: i32,
     idle_layer: i32,
     idle_mask: i32,
+    # A combine in progress (mural.combine): 0 none, 1 gathering the first shapes, 2 the second.
+    comb_stage: i32,
+    comb_op: i32,
+    # Coverage of the first shapes over their box.
+    comb_a: ptr<u8>,
+    cax0: i32,
+    cay0: i32,
+    cax1: i32,
+    cay1: i32,
     # The box of pixels drawn since a layer began: ix0 and iy0 inside, ix1 and iy1 one past. Every
     # function that writes pixels adds to it, with `ink_add` or `ink_all`.
     ix0: i32,
@@ -158,6 +167,13 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         idle_prev: 0,
         idle_layer: 0,
         idle_mask: 0,
+        comb_stage: 0,
+        comb_op: 0,
+        comb_a: null,
+        cax0: 0,
+        cay0: 0,
+        cax1: 0,
+        cay1: 0,
         ix0: 0,
         iy0: 0,
         ix1: pw,

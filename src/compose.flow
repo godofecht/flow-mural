@@ -11,6 +11,24 @@ import .blend_solid { solid_span }
 import .path { Path, path_first, path_last }
 import .stroke { stroke_path, dash_path }
 
+# Paints pixels xa up to xb of row y with p, through the clip and with the current blend. `cov`
+# holds the coverage of those pixels from 0 to 1, the first at xa. The row must be inside the
+# clip rectangle.
+export function canvas_paint_row(c: ptr<Canvas>, p: ptr<Paint>, y: i32, xa: i32, xb: i32, cov: ptr<f64>) -> void {
+    let sw: i32 = c.s.w
+    let mut mk: ptr<u8> = null
+    if c.st.mask > 0 {
+        mk = &c.mask_stack[(c.st.mask - 1) * sw * c.s.h + y * sw + xa]
+    }
+    # One colour with the normal blend takes the short way, with the same result.
+    if c.st.blend == BLEND_NORMAL and (p.kind == PAINT_SOLID or p.grad == null) and p.kind != PAINT_IMAGE {
+        solid_span(&c.s.px[(y * sw + xa) * 4], p.r * p.a, p.g * p.a, p.b * p.a, p.a, cov, xb - xa, c.st.alpha, mk)
+        return
+    }
+    paint_span(p, y, xa, xb - xa, c.row)
+    blend_span(&c.s.px[(y * sw + xa) * 4], c.row, cov, xb - xa, c.st.alpha, c.st.blend, mk)
+}
+
 # Paints the coverage in the raster with p and empties the raster.
 export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
     # Between begin_clip and end_clip the outlines stay in the raster and become the clip.
@@ -42,24 +60,12 @@ export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
         yb = c.st.cy1
     }
     ink_add(c, xa, ya, xb, yb)
-    let sw: i32 = c.s.w
-    # One colour with the normal blend takes the short way, with the same result.
-    let plain: bool = c.st.blend == BLEND_NORMAL and (p.kind == PAINT_SOLID or p.grad == null) and p.kind != PAINT_IMAGE
     for y in y0 to y1 {
         raster_row(&c.ras, y, rule, c.cov)
         if y < c.st.cy0 or y >= c.st.cy1 or xb <= xa {
             continue
         }
-        let mut mk: ptr<u8> = null
-        if c.st.mask > 0 {
-            mk = &c.mask_stack[(c.st.mask - 1) * sw * c.s.h + y * sw + xa]
-        }
-        if plain {
-            solid_span(&c.s.px[(y * sw + xa) * 4], p.r * p.a, p.g * p.a, p.b * p.a, p.a, &c.cov[xa - x0], xb - xa, c.st.alpha, mk)
-            continue
-        }
-        paint_span(p, y, xa, xb - xa, c.row)
-        blend_span(&c.s.px[(y * sw + xa) * 4], c.row, &c.cov[xa - x0], xb - xa, c.st.alpha, c.st.blend, mk)
+        canvas_paint_row(c, p, y, xa, xb, &c.cov[xa - x0])
     }
     raster_done(&c.ras)
 }

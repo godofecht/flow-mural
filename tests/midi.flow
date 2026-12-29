@@ -1,0 +1,95 @@
+# Checks for MIDI input: what a message does to the notes and controllers, and one message sent
+# through the system's MIDI and back in.
+import mural.sketch { Sketch, sketch_new, sketch_free }
+import mural.midi { Midi, midi_new, midi_open, midi_take, midi_poll, midi_note, midi_cc, midi_close }
+
+extern {
+    function mural_midi_test_send(status: i32, d1: i32, d2: i32) -> i32
+    function usleep(us: i32) -> i32
+}
+
+test "a note on holds the note with its velocity and a note off lets it go" {
+    let mut m: Midi = midi_new()
+    m.midi_take(0x90, 60, 127)
+    m.midi_take(0x93, 64, 64)
+    expect m.midi_note(60) == 1.0
+    expect m.midi_note(64) > 0.5 and m.midi_note(64) < 0.51
+    expect m.held == 2 and m.last_note == 64 and m.hits == 2
+    m.midi_take(0x80, 60, 0)
+    expect m.midi_note(60) == 0.0 and m.held == 1
+    m.midi_close()
+}
+
+test "a note on with velocity 0 is a note off" {
+    let mut m: Midi = midi_new()
+    m.midi_take(0x90, 72, 90)
+    m.midi_take(0x90, 72, 0)
+    expect m.midi_note(72) == 0.0 and m.held == 0
+    # A second off for the same note does not count below zero.
+    m.midi_take(0x80, 72, 0)
+    expect m.held == 0
+    m.midi_close()
+}
+
+test "a controller keeps its last value and all notes off lets every note go" {
+    let mut m: Midi = midi_new()
+    m.midi_take(0xB0, 74, 127)
+    m.midi_take(0xB0, 1, 0)
+    expect m.midi_cc(74) == 1.0 and m.midi_cc(1) == 0.0
+    m.midi_take(0x90, 60, 100)
+    m.midi_take(0x90, 62, 100)
+    m.midi_take(0xB0, 123, 0)
+    expect m.held == 0 and m.midi_note(60) == 0.0 and m.midi_note(62) == 0.0
+    m.midi_close()
+}
+
+test "pitch bend runs from -1 to 1 with 0 in the middle" {
+    let mut m: Midi = midi_new()
+    m.midi_take(0xE0, 0, 64)
+    expect m.bend == 0.0
+    m.midi_take(0xE0, 0, 0)
+    expect m.bend == -1.0
+    m.midi_take(0xE0, 127, 127)
+    expect m.bend > 0.99 and m.bend < 1.0
+    m.midi_close()
+}
+
+test "a note outside 0 to 127 reads as up" {
+    let mut m: Midi = midi_new()
+    expect m.midi_note(-1) == 0.0 and m.midi_note(128) == 0.0 and m.midi_cc(200) == 0.0
+    m.midi_close()
+}
+
+test "a message sent through the system comes back in a poll" {
+    let mut s: Sketch = sketch_new(40, 40, 1.0)
+    let mut quiet: Midi = midi_open(&s)
+    # A sketch with no window listens to nothing.
+    expect quiet.sources == 0
+    quiet.midi_close()
+    s.live = true
+    let mut m: Midi = midi_open(&s)
+    # No MIDI on this machine: there is nothing to send through.
+    if m.sources >= 0 and mural_midi_test_send(0x90, 61, 99) == 1 {
+        let mut got: i32 = 0
+        let mut tries: i32 = 0
+        while got == 0 and tries < 100 {
+            usleep(10000)
+            got = m.midi_poll()
+            tries = tries + 1
+        }
+        expect got == 1
+        expect m.last_note == 61 and m.hits == 1
+        expect m.midi_note(61) > 0.77 and m.midi_note(61) < 0.79
+        expect mural_midi_test_send(0xB0, 7, 127) == 1
+        got = 0
+        tries = 0
+        while got == 0 and tries < 100 {
+            usleep(10000)
+            got = m.midi_poll()
+            tries = tries + 1
+        }
+        expect m.midi_cc(7) == 1.0 and m.hits == 0
+    }
+    m.midi_close()
+    sketch_free(&s)
+}

@@ -1,5 +1,5 @@
 # Checks for key edges, the text field and the dropdown.
-import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, key_hit, K_SHIFT, K_DELETE, K_LEFT, K_RETURN, K_ESCAPE, K_DOWN }
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, key_hit, K_SHIFT, K_DELETE, K_LEFT, K_RIGHT, K_RETURN, K_ESCAPE, K_DOWN }
 import mural.input { text_field, dropdown, key_char }
 
 extern {
@@ -121,6 +121,28 @@ test "a click in the text puts the caret there" {
     click(&s, text, 26.0, 46.0)
     tap(&s, text, 34, false)
     expect strcmp(text as string, "immm") == 0
+    sketch_free(&s)
+}
+
+test "the caret and delete take a character of more than one byte whole" {
+    let mut s: Sketch = sketch_new(300, 200, 1.0)
+    let text: ptr<u8> = calloc(8, 1) as ptr<u8>
+    # "a", then e with an acute accent in two bytes, then "b".
+    text[0] = 0x61
+    text[1] = 0xC3
+    text[2] = 0xA9
+    text[3] = 0x62
+    # A click past the end of the text puts the caret after "b".
+    click(&s, text, 210.0, 44.0)
+    expect s.caret == 4
+    tap(&s, text, K_LEFT, false)
+    expect s.caret == 3
+    tap(&s, text, K_LEFT, false)
+    expect s.caret == 1
+    tap(&s, text, K_RIGHT, false)
+    expect s.caret == 3
+    expect tap(&s, text, K_DELETE, false)
+    expect s.caret == 1 and text[0] == 0x61 and text[1] == 0x62 and text[2] == 0
     sketch_free(&s)
 }
 
