@@ -50,7 +50,9 @@ shot)
     [ -n "$sketch" ] && [ -n "$out" ] || { echo "usage: mural shot sketch.flow out.ppm [frame]" >&2; exit 2; }
     tmp=$(mktemp -d)
     flow record "$sketch" --frames "$n" --skip $((n - 1)) --out "$tmp" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; rm -rf "$tmp"; exit 1; }
-    mv "$tmp"/frame_*.ppm "$out"
+    # The recorder keeps the first frame and every n-th after it. The last one kept is the one asked for.
+    last=$(ls "$tmp"/frame_*.ppm | tail -1)
+    mv "$last" "$out"
     rm -rf "$tmp" ;;
 embed)
     sketch=$1; out=$2

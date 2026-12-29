@@ -1,0 +1,90 @@
+# The short way for one colour must give the bytes of the general way. A gradient whose stops are
+# all one colour takes the general way, so the two can be compared pixel by pixel.
+import mural.canvas { Canvas, canvas_new, canvas_free, begin_frame, pixel, background, erase_all, fill_a, fill_with, no_stroke, opacity, rotate, translate }
+import mural.gradients { linear }
+import mural.paint { stop }
+import mural.shapes { rect, circle, star }
+import mural.clip { begin_clip, end_clip }
+
+# Draws one scene. `general` paints with a gradient of one colour.
+function scene(c: ptr<Canvas>, general: bool, color: i32, alpha: f64, ground: i32) -> void {
+    c.begin_frame()
+    if ground == 0 {
+        c.erase_all()
+    } elif ground == 1 {
+        c.background(0x204060)
+    } else {
+        # A backdrop that is partly see-through.
+        c.erase_all()
+        c.no_stroke()
+        c.fill_a(0x808000, 0.5)
+        c.rect(0.0, 0.0, 600.0, 60.0)
+    }
+    c.no_stroke()
+    if general {
+        c.fill_with(c.linear(0.0, 0.0, 600.0, 0.0).stop(0.0, color, alpha).stop(1.0, color, alpha))
+    } else {
+        c.fill_a(color, alpha)
+    }
+    # A wide bar for long runs, a circle and a turned star for edges, and a shape under a clip.
+    c.rect(10.5, 10.25, 560.0, 30.0)
+    c.circle(300.0, 70.0, 40.3)
+    c.opacity(0.7)
+    c.star(100.0, 80.0, 12.0, 33.0, 7, 0.3)
+    c.opacity(1.0)
+    c.begin_clip()
+    c.circle(480.0, 80.0, 30.0)
+    c.end_clip()
+    c.rect(420.0, 50.0, 150.0, 60.0)
+}
+
+function differing(a: ptr<Canvas>, b: ptr<Canvas>) -> i32 {
+    let mut n: i32 = 0
+    for y in 0 to 120 {
+        for x in 0 to 600 {
+            if pixel(a, x, y) != pixel(b, x, y) {
+                n = n + 1
+            }
+        }
+    }
+    return n
+}
+
+function compare(color: i32, alpha: f64, ground: i32) -> i32 {
+    let mut av: Canvas = canvas_new(600, 120, 1.0)
+    let mut bv: Canvas = canvas_new(600, 120, 1.0)
+    scene(&av, false, color, alpha, ground)
+    scene(&bv, true, color, alpha, ground)
+    let n: i32 = differing(&av, &bv)
+    canvas_free(&av)
+    canvas_free(&bv)
+    return n
+}
+
+test "the scene is not empty" {
+    let mut av: Canvas = canvas_new(600, 120, 1.0)
+    let mut bv: Canvas = canvas_new(600, 120, 1.0)
+    scene(&av, false, 0xff8040, 1.0, 1)
+    scene(&bv, false, 0x4080ff, 1.0, 1)
+    expect differing(&av, &bv) > 20000
+    canvas_free(&av)
+    canvas_free(&bv)
+}
+
+test "an opaque colour is the same both ways" {
+    expect compare(0xff8040, 1.0, 0) == 0
+    expect compare(0xff8040, 1.0, 1) == 0
+    expect compare(0x000000, 1.0, 2) == 0
+}
+
+test "a see-through colour is the same both ways" {
+    expect compare(0xff8040, 0.5, 1) == 0
+    expect compare(0x13579b, 0.08, 1) == 0
+    expect compare(0xffffff, 0.93, 1) == 0
+}
+
+test "a see-through colour over an empty or see-through picture is the same both ways" {
+    expect compare(0xff8040, 0.5, 0) == 0
+    expect compare(0x30c090, 0.31, 2) == 0
+    expect compare(0xffffff, 0.999, 2) == 0
+}

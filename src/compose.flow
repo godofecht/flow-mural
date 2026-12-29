@@ -5,8 +5,9 @@
 import .canvas { Canvas }
 import .mat { Mat, mat_x, mat_y, mat_zoom }
 import .raster { raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
-import .paint { Paint, paint_span }
-import .blend { blend_span }
+import .paint { Paint, paint_span, PAINT_SOLID, PAINT_IMAGE }
+import .blend { blend_span, BLEND_NORMAL }
+import .blend_solid { solid_span }
 import .path { Path, path_first, path_last }
 import .stroke { stroke_path, dash_path }
 
@@ -33,16 +34,22 @@ export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
         xb = c.st.cx1
     }
     let sw: i32 = c.s.w
+    # One colour with the normal blend takes the short way, with the same result.
+    let plain: bool = c.st.blend == BLEND_NORMAL and (p.kind == PAINT_SOLID or p.grad == null) and p.kind != PAINT_IMAGE
     for y in y0 to y1 {
         raster_row(&c.ras, y, rule, c.cov)
         if y < c.st.cy0 or y >= c.st.cy1 or xb <= xa {
             continue
         }
-        paint_span(p, y, xa, xb - xa, c.row)
         let mut mk: ptr<u8> = null
         if c.st.mask > 0 {
             mk = &c.mask_stack[(c.st.mask - 1) * sw * c.s.h + y * sw + xa]
         }
+        if plain {
+            solid_span(&c.s.px[(y * sw + xa) * 4], p.r * p.a, p.g * p.a, p.b * p.a, p.a, &c.cov[xa - x0], xb - xa, c.st.alpha, mk)
+            continue
+        }
+        paint_span(p, y, xa, xb - xa, c.row)
         blend_span(&c.s.px[(y * sw + xa) * 4], c.row, &c.cov[xa - x0], xb - xa, c.st.alpha, c.st.blend, mk)
     }
     raster_done(&c.ras)

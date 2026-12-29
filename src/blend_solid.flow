@@ -1,0 +1,133 @@
+# @module mural.blend_solid
+# The common case of a fill: one colour with the normal blend. It gives the same bytes as
+# `blend_span` and skips the row of paint. A run of whole pixels takes one colour for the run, and
+# a long see-through run over an opaque picture takes a table from old byte to new byte.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+}
+
+# Runs shorter than this are not worth a table of 768 entries.
+const TABLE_RUN: i32 = 384
+
+let mut table: ptr<u8> = null
+
+function to_byte(v: f64) -> u8 {
+    if v <= 0.0 {
+        return 0
+    }
+    if v >= 1.0 {
+        return 255
+    }
+    return (v * 255.0 + 0.5) as u8
+}
+
+# One channel of source over backdrop, held under the alpha of the result.
+function over(s: f64, d: f64, k: f64, ra: f64) -> u8 {
+    let mut v: f64 = s + d * k
+    if v > ra {
+        v = ra
+    }
+    return to_byte(v)
+}
+
+# One pixel: the colour sr, sg, sb with alpha sa, all times cover, over what is there.
+function solid_px(dst: ptr<u8>, sr: f64, sg: f64, sb: f64, sa: f64) -> void {
+    if sa >= 0.999 {
+        dst[0] = to_byte(sr)
+        dst[1] = to_byte(sg)
+        dst[2] = to_byte(sb)
+        dst[3] = 255
+        return
+    }
+    let inv: f64 = 1.0 / 255.0
+    let k: f64 = 1.0 - sa
+    let mut ra: f64 = sa + (dst[3] as f64) * inv * k
+    if ra > 1.0 {
+        ra = 1.0
+    }
+    dst[0] = over(sr, (dst[0] as f64) * inv, k, ra)
+    dst[1] = over(sg, (dst[1] as f64) * inv, k, ra)
+    dst[2] = over(sb, (dst[2] as f64) * inv, k, ra)
+    dst[3] = to_byte(ra)
+}
+
+# Blends n pixels of one colour. r, g and b are already times a. cov has one coverage per pixel,
+# alpha scales the row, and mask is null or one byte per pixel.
+export function solid_span(dst: ptr<u8>, r: f64, g: f64, b: f64, a: f64, cov: ptr<f64>, n: i32, alpha: f64, mask: ptr<u8>) -> void {
+    let inv: f64 = 1.0 / 255.0
+    let mut i: i32 = 0
+    while i < n {
+        if mask != null or cov[i] != 1.0 {
+            let mut geo: f64 = cov[i]
+            if mask != null {
+                geo = geo * (mask[i] as f64) * inv
+            }
+            let c: f64 = geo * alpha
+            if c >= 0.002 {
+                solid_px(&dst[i * 4], r * c, g * c, b * c, a * c)
+            }
+            i = i + 1
+            continue
+        }
+        # A run of whole pixels shares one source colour.
+        let mut j: i32 = i + 1
+        while j < n and cov[j] == 1.0 {
+            j = j + 1
+        }
+        let c1: f64 = 1.0 * alpha
+        if c1 < 0.002 {
+            i = j
+            continue
+        }
+        let sr: f64 = r * c1
+        let sg: f64 = g * c1
+        let sb: f64 = b * c1
+        let sa: f64 = a * c1
+        if sa >= 0.999 {
+            let br: u8 = to_byte(sr)
+            let bg: u8 = to_byte(sg)
+            let bb: u8 = to_byte(sb)
+            for x in i to j {
+                let o: i32 = x * 4
+                dst[o] = br
+                dst[o + 1] = bg
+                dst[o + 2] = bb
+                dst[o + 3] = 255
+            }
+        } elif j - i >= TABLE_RUN {
+            # Over an opaque pixel the result depends on the old byte alone.
+            if table == null {
+                table = calloc(768, 1) as ptr<u8>
+            }
+            let k: f64 = 1.0 - sa
+            let mut ra: f64 = sa + 255.0 * inv * k
+            if ra > 1.0 {
+                ra = 1.0
+            }
+            for v in 0 to 256 {
+                let d: f64 = (v as f64) * inv
+                table[v] = over(sr, d, k, ra)
+                table[256 + v] = over(sg, d, k, ra)
+                table[512 + v] = over(sb, d, k, ra)
+            }
+            let full: u8 = to_byte(ra)
+            for x in i to j {
+                let o: i32 = x * 4
+                if (dst[o + 3] as i32) == 255 {
+                    dst[o] = table[dst[o] as i32]
+                    dst[o + 1] = table[256 + (dst[o + 1] as i32)]
+                    dst[o + 2] = table[512 + (dst[o + 2] as i32)]
+                    dst[o + 3] = full
+                } else {
+                    solid_px(&dst[o], sr, sg, sb, sa)
+                }
+            }
+        } else {
+            for x in i to j {
+                solid_px(&dst[x * 4], sr, sg, sb, sa)
+            }
+        }
+        i = j
+    }
+}
