@@ -1,0 +1,285 @@
+# @module mural.input
+# A text field and a dropdown menu, in the style of mural.widgets.
+#
+#     let mut name: array<u8, 32> = ...            # a zero-ended text of your own
+#     s.text_field("Name", &name[0], 32, 24.0, 40.0, 200.0)
+#     s.dropdown("Sine|Saw|Square", &shape, 24.0, 100.0, 160.0)
+#
+# A click in a field gives it the keys. Return, Tab, Escape or a click elsewhere takes them away.
+# The window reports key codes and no characters, so the field reads the keys of a US keyboard.
+# The list of an open dropdown is drawn when `dropdown` is called. Call it after the controls that
+# lie under its list.
+
+import .sketch { Sketch, hover, key_hit, key_down, K_SHIFT, K_SHIFT_RIGHT, K_DELETE, K_FORWARD_DELETE, K_RETURN, K_TAB, K_ESCAPE, K_LEFT, K_RIGHT, K_UP, K_DOWN }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width }
+import .shapes { rect, round_rect, triangle }
+import .clip { clip_rect }
+import .text { text, text_size, text_font, text_align, text_baseline, text_width, ALIGN_LEFT, ALIGN_RIGHT, BASE_MIDDLE, BASE_LINE }
+import .font { FONT_REGULAR }
+import .widgets { ui_id, ui_press, theme_accent, theme_ink, theme_track, theme_face }
+import .controls { names_count, names_at }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function strlen(s: string) -> i64
+    function sin(x: f64) -> f64
+}
+
+let mut plain_keys: ptr<u8> = null
+let mut shift_keys: ptr<u8> = null
+
+# The character a key of a US keyboard types, or 0 when it types none.
+export function key_char(code: i32, shift: bool) -> i32 {
+    if plain_keys == null {
+        # One character for each key code from 0 to 50. Codes 10, 36 and 48 type nothing.
+        plain_keys = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k; ,/nm.  `" as ptr<u8>
+        shift_keys = "ASDFHGZXCV BQWERYT!@#$^%+(&_*)}OU{IP LJ K: <?NM>  ~" as ptr<u8>
+    }
+    if code < 0 or code > 50 or code == 10 or code == 36 or code == 48 {
+        return 0
+    }
+    if code == 42 {
+        if shift {
+            return 124
+        }
+        return 92
+    }
+    if code == 39 and shift {
+        return 34
+    }
+    if shift {
+        return shift_keys[code] as i32
+    }
+    return plain_keys[code] as i32
+}
+
+let mut part: ptr<u8> = null
+
+# The first n bytes of a text, good until the next call.
+function head_of(buf: ptr<u8>, n: i32) -> string {
+    if part == null {
+        part = calloc(1024, 1) as ptr<u8>
+    }
+    let mut m: i32 = n
+    if m > 1023 {
+        m = 1023
+    }
+    for i in 0 to m {
+        part[i] = buf[i]
+    }
+    part[m] = 0
+    return part as string
+}
+
+# Applies the keys of this frame to a text of at most cap - 1 bytes. Returns true when it changed.
+function type_into(s: ptr<Sketch>, buf: ptr<u8>, cap: i32) -> bool {
+    let mut n: i32 = strlen(buf as string) as i32
+    if s.caret > n {
+        s.caret = n
+    }
+    let mut changed: bool = false
+    let shift: bool = s.key_down(K_SHIFT) or s.key_down(K_SHIFT_RIGHT)
+    if s.key_hit(K_LEFT) and s.caret > 0 {
+        s.caret = s.caret - 1
+    }
+    if s.key_hit(K_RIGHT) and s.caret < n {
+        s.caret = s.caret + 1
+    }
+    if s.key_hit(K_DELETE) and s.caret > 0 {
+        for i in (s.caret - 1) to n {
+            buf[i] = buf[i + 1]
+        }
+        s.caret = s.caret - 1
+        n = n - 1
+        changed = true
+    }
+    if s.key_hit(K_FORWARD_DELETE) and s.caret < n {
+        for i in s.caret to n {
+            buf[i] = buf[i + 1]
+        }
+        n = n - 1
+        changed = true
+    }
+    for code in 0 to 51 {
+        if not s.key_hit(code) {
+            continue
+        }
+        let ch: i32 = key_char(code, shift)
+        if ch == 0 or n >= cap - 1 {
+            continue
+        }
+        let mut i: i32 = n + 1
+        while i > s.caret {
+            buf[i] = buf[i - 1]
+            i = i - 1
+        }
+        buf[s.caret] = ch as u8
+        s.caret = s.caret + 1
+        n = n + 1
+        changed = true
+    }
+    return changed
+}
+
+# A line of text to type into, of width w, with its label above. `buf` is a zero-ended text and holds
+# at most cap - 1 bytes. Returns true in a frame where the text changed.
+export function text_field(s: ptr<Sketch>, label: string, buf: ptr<u8>, cap: i32, x: f64, y: f64, w: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(21, x, y)
+    let by: f64 = y + 14.0
+    let inside: bool = s.hover(x, by, w, 26.0)
+    let state: i32 = ui_press(s, id, inside)
+    c.save()
+    c.text_font(FONT_REGULAR)
+    c.text_size(13.0)
+    let n: i32 = strlen(buf as string) as i32
+    if state == 1 {
+        s.focus = id
+        # The caret goes to the gap that is nearest to the click.
+        let mut best: i32 = n
+        let mut near: f64 = 1000000.0
+        for i in 0 to (n + 1) {
+            let mut d: f64 = x + 8.0 + c.text_width(head_of(buf, i)) - s.mouse_x
+            if d < 0.0 {
+                d = -d
+            }
+            if d < near {
+                near = d
+                best = i
+            }
+        }
+        s.caret = best
+    } elif s.focus == id and s.mouse_pressed and not inside {
+        s.focus = 0
+    }
+    let mut changed: bool = false
+    if s.focus == id {
+        if s.key_hit(K_RETURN) or s.key_hit(K_TAB) or s.key_hit(K_ESCAPE) {
+            s.focus = 0
+        } else {
+            changed = type_into(s, buf, cap)
+        }
+    }
+    c.no_stroke()
+    c.text_size(11.0)
+    c.text_align(ALIGN_LEFT)
+    c.text_baseline(BASE_LINE)
+    c.fill_a(theme_ink(), 0.7)
+    c.text(label, x, y + 8.0)
+    c.fill(theme_track())
+    c.round_rect(x, by, w, 26.0, 6.0)
+    if s.focus == id {
+        c.no_fill()
+        c.stroke(theme_accent())
+        c.stroke_width(1.5)
+        c.round_rect(x + 0.75, by + 0.75, w - 1.5, 24.5, 5.5)
+        c.no_stroke()
+    }
+    c.clip_rect(x + 4.0, by, w - 8.0, 26.0)
+    c.text_size(13.0)
+    c.text_baseline(BASE_MIDDLE)
+    # A text longer than the field slides so that the caret stays in view.
+    let mut slide: f64 = 0.0
+    let at: f64 = c.text_width(head_of(buf, s.caret))
+    if s.focus == id and at > w - 16.0 {
+        slide = at - (w - 16.0)
+    }
+    c.fill(theme_ink())
+    c.text(buf as string, x + 8.0 - slide, by + 13.0)
+    if s.focus == id and sin(s.time * 6.0) > -0.3 {
+        c.rect(x + 8.0 - slide + at, by + 6.0, 1.5, 14.0)
+    }
+    c.restore()
+    return changed
+}
+
+# One of several names, shown as a box that opens a list. `index` is the chosen one, from 0.
+# Returns true in the frame where another name was chosen.
+export function dropdown(s: ptr<Sketch>, names: string, index: ptr<i32>, x: f64, y: f64, w: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let n: i32 = names_count(names)
+    if n <= 0 {
+        return false
+    }
+    if index[0] < 0 {
+        index[0] = 0
+    }
+    if index[0] > n - 1 {
+        index[0] = n - 1
+    }
+    let id: i32 = ui_id(22, x, y)
+    let h: f64 = 26.0
+    let open: bool = s.menu == id
+    let inside: bool = s.hover(x, y, w, h)
+    let list_h: f64 = (n as f64) * h + 8.0
+    let over_list: bool = open and s.hover(x, y + h + 4.0, w, list_h)
+    let before: i32 = index[0]
+    let mut over: i32 = -1
+    if over_list {
+        over = ((s.mouse_y - (y + h + 8.0)) / h) as i32
+        if over < 0 {
+            over = 0
+        }
+        if over > n - 1 {
+            over = n - 1
+        }
+    }
+    let state: i32 = ui_press(s, id, inside or over_list)
+    if open {
+        if s.key_hit(K_ESCAPE) {
+            s.menu = 0
+        } elif s.key_hit(K_DOWN) and index[0] < n - 1 {
+            index[0] = index[0] + 1
+        } elif s.key_hit(K_UP) and index[0] > 0 {
+            index[0] = index[0] - 1
+        } elif s.key_hit(K_RETURN) {
+            s.menu = 0
+        } elif state == 3 and over_list {
+            index[0] = over
+            s.menu = 0
+        } elif state == 3 and inside {
+            s.menu = 0
+        } elif s.mouse_pressed and not inside and not over_list {
+            s.menu = 0
+        }
+    } elif state == 3 and inside {
+        s.menu = id
+    }
+    c.save()
+    c.no_stroke()
+    c.fill(theme_track())
+    c.round_rect(x, y, w, h, 6.0)
+    c.text_font(FONT_REGULAR)
+    c.text_size(12.0)
+    c.text_align(ALIGN_LEFT)
+    c.text_baseline(BASE_MIDDLE)
+    c.fill(theme_ink())
+    c.text(names_at(names, index[0]), x + 10.0, y + h * 0.5)
+    c.fill_a(theme_ink(), 0.7)
+    c.triangle(x + w - 19.0, y + 11.0, x + w - 9.0, y + 11.0, x + w - 14.0, y + 16.5)
+    if s.menu == id {
+        let ly: f64 = y + h + 4.0
+        c.fill(theme_face())
+        c.round_rect(x, ly, w, list_h, 6.0)
+        c.no_fill()
+        c.stroke_a(theme_ink(), 0.18)
+        c.stroke_width(1.0)
+        c.round_rect(x + 0.5, ly + 0.5, w - 1.0, list_h - 1.0, 5.5)
+        c.no_stroke()
+        for k in 0 to n {
+            let ry: f64 = ly + 4.0 + (k as f64) * h
+            if k == over {
+                c.fill(theme_track())
+                c.round_rect(x + 4.0, ry, w - 8.0, h, 4.0)
+            }
+            if k == index[0] {
+                c.fill(theme_accent())
+            } else {
+                c.fill(theme_ink())
+            }
+            c.text(names_at(names, k), x + 10.0, ry + h * 0.5)
+        }
+    }
+    c.restore()
+    return index[0] != before
+}

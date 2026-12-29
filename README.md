@@ -50,7 +50,7 @@ bin/mural record examples/rings.flow --frames 60 --out frames
 It needs the `flow` command on the PATH. `bin/mural init my_sketches` starts a project in a new
 folder: a `flow.toml` that names the library, and a first sketch.
 
-`examples/` holds eight sketches. `controls.flow` and `mixer.flow` show every control, `effects.flow`
+`examples/` holds nine sketches. `controls.flow`, `mixer.flow` and `synth.flow` show every control, `effects.flow`
 the post effects, and `listen.flow` draws the sound a host sends.
 
 ## In a YUI interface
@@ -113,6 +113,8 @@ puts it on a layer. Each named value of the sketch is an input that variables an
 | `fx`, `fx_color` | Blur, bloom, feedback, color split, pixelate, grade, vignette, grain, posterize, invert, CRT |
 | `sound` | A waveform, a spectrum and a loudness from raw samples, and a beat clock |
 | `widgets`, `controls` | Knob, slider, toggle, button, XY pad, checkbox, choice, tabs, stepper, fader, number box, progress bar, themes |
+| `input` | A text field and a dropdown menu. The field reads the keys of a US keyboard |
+| `sets`, `music` | Radio buttons, a slider with two ends, a piano keyboard and an envelope with handles |
 | `viz`, `panel` | Meter, scope, spectrum bars, a panel of named values |
 | `sketch`, `window`, `embed` | The sketch loop, pointer and keys, named values, the window, the C interface |
 | `mem` | Large buffers on pages of their own, which return to the system when freed |
@@ -133,10 +135,10 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | Path booleans, hit testing | Hit testing is done. Path booleans are missing |
 | Images | PNG and PPM, whole or in parts. JPEG is missing |
 | Shadows | A drop shadow for any layer. Inner shadows are missing |
-| Fonts and text | Done for one line and wrapped text. Kerning, paragraphs, markdown and text input are missing |
+| Fonts and text | Done for one line and wrapped text. Kerning, paragraphs and markdown are missing. Text input is a one-line field for a US keyboard |
 | 7 post effects | All 7, and blur, feedback, posterize and invert |
 | Easings and Tween | Done, and springs and key frame tracks |
-| About 45 control classes | 15 |
+| About 45 control classes | 21 |
 | Theme | Dark, light and custom colors |
 | Parameters | Named values with a panel and host access |
 | SkSL runtime shaders | Flow shaders run under `flow shader`, in YUI and in Kahlo. They do not mix into the canvas |
@@ -147,9 +149,9 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | MIDI, Ableton Link, video, camera, gamepad, motion | Missing |
 | Offscreen 3D, Gaussian splats | Missing |
 | Node graph editor, waveform editor | Missing |
-| WebView, dialogs, popup menus | Missing |
+| WebView, dialogs, popup menus | A dropdown menu. The rest is missing |
 | Web export, screensaver | Missing |
-| GPU canvas | Missing. The canvas runs on the CPU |
+| GPU canvas | Missing. The canvas runs on the CPU. `flow gfx` links no native code of a project, so a Metal path needs a change in Flow |
 
 Where it differs from mgfx by design:
 
@@ -195,7 +197,7 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              96 checks of pixels, motion, effects, text, controls, clips, blends, layers, pictures, sound and memory
+flow test              114 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, pictures, sound and memory
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo

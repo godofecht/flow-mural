@@ -1,0 +1,126 @@
+# Checks for the radio buttons, the two-ended slider, the keyboard and the envelope.
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step }
+import mural.canvas { Canvas, pixel, background }
+import mural.sets { radio, range_slider }
+import mural.music { keyboard, envelope, note_is_black }
+
+let mut clock: f64 = 0.0
+
+function tick(s: ptr<Sketch>, x: f64, y: f64, down: bool) -> void {
+    clock = clock + 0.02
+    sketch_step(s, clock, x, y, down, 0.0)
+}
+
+test "a radio button takes the row that is clicked" {
+    let mut s: Sketch = sketch_new(300, 200, 1.0)
+    let mut k: i32 = 0
+    let mut changes: i32 = 0
+    for i in 0 to 4 {
+        tick(&s, 30.0, 20.0 + 24.0 * 2.0 + 10.0, i == 1)
+        if s.radio("Low|Band|High", &k, 20.0, 20.0) {
+            changes = changes + 1
+        }
+    }
+    expect k == 2 and changes == 1
+    for i in 0 to 4 {
+        tick(&s, 250.0, 180.0, i == 1)
+        s.radio("Low|Band|High", &k, 20.0, 20.0)
+    }
+    expect k == 2
+    sketch_free(&s)
+}
+
+test "the nearer end of a range follows the pointer and the ends do not cross" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let mut lo: f64 = 20.0
+    let mut hi: f64 = 80.0
+    tick(&s, 20.0 + 60.0, 40.0, false)
+    s.range_slider("Band", &lo, &hi, 0.0, 100.0, 20.0, 20.0, 200.0)
+    # A press at 30 of 100 is nearer to the low end.
+    tick(&s, 20.0 + 60.0, 40.0, true)
+    expect s.range_slider("Band", &lo, &hi, 0.0, 100.0, 20.0, 20.0, 200.0)
+    expect lo > 29.9 and lo < 30.1 and hi == 80.0
+    # Dragged past the high end it stops there.
+    tick(&s, 20.0 + 190.0, 40.0, true)
+    s.range_slider("Band", &lo, &hi, 0.0, 100.0, 20.0, 20.0, 200.0)
+    expect lo == 80.0 and hi == 80.0
+    tick(&s, 20.0 + 100.0, 40.0, true)
+    s.range_slider("Band", &lo, &hi, 0.0, 100.0, 20.0, 20.0, 200.0)
+    tick(&s, 20.0 + 100.0, 40.0, false)
+    s.range_slider("Band", &lo, &hi, 0.0, 100.0, 20.0, 20.0, 200.0)
+    expect lo > 49.9 and lo < 50.1 and hi == 80.0
+    # A press at 95 moves the high end.
+    tick(&s, 20.0 + 190.0, 40.0, true)
+    s.range_slider("Band", &lo, &hi, 0.0, 100.0, 20.0, 20.0, 200.0)
+    expect hi > 94.9 and hi < 95.1 and lo > 49.9 and lo < 50.1
+    sketch_free(&s)
+}
+
+test "the black keys of an octave" {
+    expect not note_is_black(60)
+    expect note_is_black(61) and note_is_black(63) and note_is_black(66) and note_is_black(68) and note_is_black(70)
+    expect not note_is_black(64) and not note_is_black(65) and not note_is_black(71)
+}
+
+test "a keyboard gives the note under the pressed pointer" {
+    let mut s: Sketch = sketch_new(400, 120, 1.0)
+    # One octave from middle C has seven white keys, 40 wide each here.
+    tick(&s, 20.0, 90.0, false)
+    expect s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0) == -1
+    tick(&s, 20.0, 90.0, true)
+    expect s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0) == 60
+    # Dragged to the third white key, low on the key.
+    tick(&s, 100.0, 90.0, true)
+    expect s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0) == 64
+    # High on the line between the first two white keys lies C sharp.
+    tick(&s, 40.0, 20.0, true)
+    expect s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0) == 61
+    # Low on the same line is a white key again.
+    tick(&s, 41.0, 90.0, true)
+    expect s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0) == 62
+    tick(&s, 41.0, 90.0, false)
+    expect s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0) == -1
+    sketch_free(&s)
+}
+
+test "a pressed key is drawn in the accent colour" {
+    let mut s: Sketch = sketch_new(400, 120, 1.0)
+    let c: ptr<Canvas> = &s.c
+    tick(&s, 20.0, 90.0, false)
+    c.background(0x000000)
+    s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0)
+    let idle: u32 = pixel(c, 20, 90)
+    tick(&s, 20.0, 90.0, true)
+    c.background(0x000000)
+    s.keyboard(60, 12, 0.0, 0.0, 280.0, 100.0)
+    expect pixel(c, 20, 90) != idle
+    expect pixel(c, 100, 90) == idle
+    sketch_free(&s)
+}
+
+test "an envelope handle moves the values it stands for" {
+    let mut s: Sketch = sketch_new(500, 200, 1.0)
+    let mut a: f64 = 0.5
+    let mut d: f64 = 0.5
+    let mut su: f64 = 0.5
+    let mut r: f64 = 0.5
+    # The box is 400 wide, so a quarter is 100. The attack handle starts at x 50, on the top line.
+    tick(&s, 50.0, 10.0, false)
+    expect not s.envelope(&a, &d, &su, &r, 0.0, 0.0, 400.0, 120.0)
+    tick(&s, 50.0, 10.0, true)
+    s.envelope(&a, &d, &su, &r, 0.0, 0.0, 400.0, 120.0)
+    tick(&s, 80.0, 10.0, true)
+    expect s.envelope(&a, &d, &su, &r, 0.0, 0.0, 400.0, 120.0)
+    expect a > 0.79 and a < 0.81
+    expect d == 0.5 and su == 0.5 and r == 0.5
+    tick(&s, 80.0, 10.0, false)
+    s.envelope(&a, &d, &su, &r, 0.0, 0.0, 400.0, 120.0)
+    # The decay handle is now at x 130, half way down. It moves decay and sustain together.
+    tick(&s, 130.0, 60.0, true)
+    s.envelope(&a, &d, &su, &r, 0.0, 0.0, 400.0, 120.0)
+    tick(&s, 105.0, 35.0, true)
+    expect s.envelope(&a, &d, &su, &r, 0.0, 0.0, 400.0, 120.0)
+    expect d > 0.24 and d < 0.26
+    expect su > 0.74 and su < 0.76
+    sketch_free(&s)
+}

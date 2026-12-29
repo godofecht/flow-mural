@@ -1,4 +1,5 @@
-# A small mixer: faders, tabs, a choice, a stepper, a checkbox, a number box and a progress bar,
+# A small mixer: faders, tabs, a choice, a stepper, a checkbox, a number box, a text field, a
+# dropdown and a progress bar,
 # on cards that cast shadows. The star lights up when the pointer is in it.
 # Window:  flow gfx examples/mixer.flow
 import mural.sketch { Sketch }
@@ -9,6 +10,7 @@ import mural.text { text, text_size, text_font }
 import mural.font { FONT_BOLD }
 import mural.layer { layer_begin, layer_end_shadow }
 import mural.hit { hit }
+import mural.input { text_field, dropdown }
 import mural.controls { checkbox, choice, tabs, stepper, fader, number_box, progress }
 
 let mut page: i32 = 0
@@ -16,6 +18,8 @@ let mut shape: i32 = 1
 let mut voices: i32 = 4
 let mut looped: bool = true
 let mut rate: f64 = 120.0
+let mut curve: i32 = 2
+let mut name: array<u8, 24> = [80, 97, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 let mut levels: array<f64, 4> = [0.8, 0.55, 0.7, 0.35]
 
 function card(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64) -> void {
@@ -50,6 +54,7 @@ function draw(s: ptr<Sketch>) -> void {
     } else {
         s.number_box("Rate", &rate, 20.0, 300.0, 120.0, 350.0, 84.0, 110.0)
         s.checkbox("Loop", &looped, 480.0, 100.0)
+        s.text_field("Name", &name[0], 24, 350.0, 136.0, 110.0)
     }
     s.progress((levels[0] + levels[1] + levels[2] + levels[3]) / 4.0, 350.0, 200.0, 250.0)
 
@@ -59,6 +64,10 @@ function draw(s: ptr<Sketch>) -> void {
     if c.hit(s.mouse_x, s.mouse_y) {
         c.fill(0xffc857)
         c.star(475.0, 275.0, 18.0, 42.0, 5, -1.5707963267948966)
+    }
+    # The list of an open dropdown lies over what was drawn before it.
+    if page == 1 {
+        s.dropdown("Linear|Ease in|Ease out|Bounce", &curve, 480.0, 150.0, 120.0)
     }
 }
 

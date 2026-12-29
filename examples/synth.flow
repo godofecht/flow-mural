@@ -1,0 +1,39 @@
+# The face of a small synth: an envelope, a filter band, a choice of filter and a keyboard.
+# Window:  flow gfx examples/synth.flow
+import mural.sketch { Sketch }
+import mural.window { run }
+import mural.canvas { Canvas, background, fill, no_stroke }
+import mural.text { text, text_size, text_font }
+import mural.font { FONT_BOLD }
+import mural.sets { radio, range_slider }
+import mural.music { keyboard, envelope }
+
+let mut attack: f64 = 0.2
+let mut decay: f64 = 0.5
+let mut sustain: f64 = 0.6
+let mut release: f64 = 0.7
+let mut band_low: f64 = 200.0
+let mut band_high: f64 = 4200.0
+let mut filter: i32 = 1
+let mut last_note: i32 = -1
+
+function draw(s: ptr<Sketch>) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.background(0x10131a)
+    c.no_stroke()
+    c.fill(0xf2f2f2)
+    c.text_font(FONT_BOLD)
+    c.text_size(16.0)
+    c.text("Envelope", 24.0, 38.0)
+    s.envelope(&attack, &decay, &sustain, &release, 24.0, 52.0, 320.0, 130.0)
+    s.range_slider("Band", &band_low, &band_high, 20.0, 8000.0, 380.0, 52.0, 230.0)
+    s.radio("Low pass|Band pass|High pass", &filter, 380.0, 104.0)
+    let note: i32 = s.keyboard(48, 25, 24.0, 210.0, 592.0, 110.0)
+    if note >= 0 {
+        last_note = note
+    }
+}
+
+function main() -> i32 {
+    return run(640, 340, "synth", draw)
+}

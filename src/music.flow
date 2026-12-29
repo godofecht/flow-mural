@@ -1,0 +1,163 @@
+# @module mural.music
+# Two controls for instruments: a piano keyboard and an envelope with four handles.
+#
+#     let note: i32 = s.keyboard(48, 24, 20.0, 200.0, 600.0, 80.0)     # two octaves from C3
+#     s.envelope(&attack, &decay, &sustain, &release, 20.0, 40.0, 300.0, 120.0)
+
+import .sketch { Sketch, hover }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, stroke_a, no_stroke, stroke_width, line_join }
+import .stroke { JOIN_ROUND }
+import .shapes { rect, round_rect, circle, begin_path, move_to, line_to, close_path, end_path }
+import .widgets { ui_id, ui_press, clamp01, theme_accent, theme_ink, theme_track, theme_face }
+
+# Whether a note is a black key. Note 60 is middle C.
+export function note_is_black(note: i32) -> bool {
+    let k: i32 = ((note % 12) + 12) % 12
+    return k == 1 or k == 3 or k == 6 or k == 8 or k == 10
+}
+
+# How many white keys lie below a note, counted from note 0.
+function whites_below(note: i32) -> i32 {
+    let mut n: i32 = 0
+    for k in 0 to note {
+        if not note_is_black(k) {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+# A piano keyboard of `count` notes from `first`, in the box x, y, w, h. `first` should be a white
+# key. Returns the note under the pressed pointer, or -1.
+export function keyboard(s: ptr<Sketch>, first: i32, count: i32, x: f64, y: f64, w: f64, h: f64) -> i32 {
+    let c: ptr<Canvas> = &s.c
+    let base: i32 = whites_below(first)
+    let whites: i32 = whites_below(first + count) - base
+    if whites <= 0 {
+        return -1
+    }
+    let kw: f64 = w / (whites as f64)
+    let bw: f64 = kw * 0.62
+    let bh: f64 = h * 0.62
+    let id: i32 = ui_id(25, x, y)
+    let inside: bool = s.hover(x, y, w, h)
+    let state: i32 = ui_press(s, id, inside)
+    # The black keys lie on top, so they are asked first.
+    let mut under: i32 = -1
+    if inside {
+        for k in 0 to count {
+            let note: i32 = first + k
+            if note_is_black(note) {
+                let bx: f64 = x + ((whites_below(note) - base) as f64) * kw - bw * 0.5
+                if s.mouse_x >= bx and s.mouse_x < bx + bw and s.mouse_y < y + bh {
+                    under = note
+                }
+            }
+        }
+        if under < 0 {
+            let col: i32 = ((s.mouse_x - x) / kw) as i32
+            for k in 0 to count {
+                let note: i32 = first + k
+                if not note_is_black(note) and whites_below(note) - base == col {
+                    under = note
+                }
+            }
+        }
+    }
+    let mut held: i32 = -1
+    if (state == 1 or state == 2) and inside {
+        held = under
+    }
+    c.save()
+    c.no_stroke()
+    for k in 0 to count {
+        let note: i32 = first + k
+        if not note_is_black(note) {
+            let wx: f64 = x + ((whites_below(note) - base) as f64) * kw
+            if note == held {
+                c.fill(theme_accent())
+            } else {
+                c.fill(0xf2f2f2)
+            }
+            c.round_rect(wx + 0.5, y, kw - 1.0, h, 3.0)
+        }
+    }
+    for k in 0 to count {
+        let note: i32 = first + k
+        if note_is_black(note) {
+            let bx: f64 = x + ((whites_below(note) - base) as f64) * kw - bw * 0.5
+            if note == held {
+                c.fill(theme_accent())
+            } else {
+                c.fill(0x16181d)
+            }
+            c.round_rect(bx, y, bw, bh, 2.0)
+        }
+    }
+    c.restore()
+    return held
+}
+
+# One handle of the envelope at ex, ey. Its id comes from the envelope and not from its own place,
+# so a drag is not lost as it moves. Returns true while it is dragged.
+function handle(s: ptr<Sketch>, kind: i32, ex: f64, ey: f64, hx: f64, hy: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let inside: bool = s.hover(hx - 9.0, hy - 9.0, 18.0, 18.0)
+    let state: i32 = ui_press(s, ui_id(kind, ex, ey), inside)
+    c.no_stroke()
+    c.fill(theme_ink())
+    if state == 2 or inside {
+        c.circle(hx, hy, 6.0)
+    } else {
+        c.circle(hx, hy, 4.5)
+    }
+    return state == 1 or state == 2
+}
+
+# An envelope in the box x, y, w, h. Attack, decay and release are times from 0 to 1 and each
+# takes up to a quarter of the width. Sustain is a level from 0 to 1 and holds for the last
+# quarter. Drag a handle to change the two values it stands for. Returns true when one changed.
+export function envelope(s: ptr<Sketch>, attack: ptr<f64>, decay: ptr<f64>, sustain: ptr<f64>, release: ptr<f64>, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let q: f64 = w * 0.25
+    let a0: f64 = attack[0]
+    let d0: f64 = decay[0]
+    let s0: f64 = sustain[0]
+    let r0: f64 = release[0]
+    c.save()
+    c.no_stroke()
+    c.fill(theme_face())
+    c.round_rect(x, y, w, h, 8.0)
+    let top: f64 = y + 10.0
+    let bottom: f64 = y + h - 10.0
+    let tall: f64 = bottom - top
+    let ax: f64 = x + q * clamp01(attack[0])
+    let dx: f64 = ax + q * clamp01(decay[0])
+    let sy: f64 = bottom - tall * clamp01(sustain[0])
+    let sx: f64 = dx + q
+    let rx: f64 = sx + q * clamp01(release[0])
+    c.fill_a(theme_accent(), 0.22)
+    c.stroke(theme_accent())
+    c.stroke_width(2.0)
+    c.line_join(JOIN_ROUND)
+    c.begin_path()
+    c.move_to(x, bottom)
+    c.line_to(ax, top)
+    c.line_to(dx, sy)
+    c.line_to(sx, sy)
+    c.line_to(rx, bottom)
+    c.close_path()
+    c.end_path()
+    if handle(s, 26, x, y, ax, top) {
+        attack[0] = clamp01((s.mouse_x - x) / q)
+    }
+    if handle(s, 27, x, y, dx, sy) {
+        decay[0] = clamp01((s.mouse_x - ax) / q)
+        sustain[0] = clamp01((bottom - s.mouse_y) / tall)
+    }
+    if handle(s, 28, x, y, rx, bottom) {
+        release[0] = clamp01((s.mouse_x - sx) / q)
+    }
+    c.restore()
+    return attack[0] != a0 or decay[0] != d0 or sustain[0] != s0 or release[0] != r0
+}

@@ -1,0 +1,175 @@
+# Checks for key edges, the text field and the dropdown.
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, key_hit, K_SHIFT, K_DELETE, K_LEFT, K_RETURN, K_ESCAPE, K_DOWN }
+import mural.input { text_field, dropdown, key_char }
+
+extern {
+    function strcmp(a: string, b: string) -> i32
+    function calloc(n: i64, size: i64) -> ptr<void>
+}
+
+let mut clock: f64 = 0.0
+
+# One frame with the pointer at x, y. Returns whether the field or the menu changed.
+function step(s: ptr<Sketch>, text: ptr<u8>, x: f64, y: f64, down: bool) -> bool {
+    clock = clock + 0.02
+    sketch_step(s, clock, x, y, down, 0.0)
+    return s.text_field("Name", text, 8, 20.0, 20.0, 200.0)
+}
+
+function click(s: ptr<Sketch>, text: ptr<u8>, x: f64, y: f64) -> void {
+    step(s, text, x, y, false)
+    step(s, text, x, y, true)
+    step(s, text, x, y, false)
+}
+
+# Presses a key for one frame and lets it go. Returns whether the text changed.
+function tap(s: ptr<Sketch>, text: ptr<u8>, code: i32, shift: bool) -> bool {
+    if shift {
+        s.keys[K_SHIFT] = 1
+    }
+    s.keys[code] = 1
+    let changed: bool = step(s, text, 0.0, 0.0, false)
+    s.keys[code] = 0
+    s.keys[K_SHIFT] = 0
+    step(s, text, 0.0, 0.0, false)
+    return changed
+}
+
+test "a key of a US keyboard types its character" {
+    expect key_char(0, false) == 97
+    expect key_char(0, true) == 65
+    expect key_char(18, true) == 33
+    expect key_char(49, false) == 32
+    expect key_char(42, false) == 92 and key_char(42, true) == 124
+    expect key_char(39, true) == 34
+    expect key_char(36, false) == 0 and key_char(48, false) == 0 and key_char(99, false) == 0
+}
+
+test "a key counts once when it goes down and again when it is held" {
+    let mut s: Sketch = sketch_new(100, 100, 1.0)
+    sketch_step(&s, 0.0, 0.0, 0.0, false, 0.0)
+    expect not s.key_hit(0)
+    s.keys[0] = 1
+    sketch_step(&s, 0.1, 0.0, 0.0, false, 0.0)
+    expect s.key_hit(0)
+    sketch_step(&s, 0.2, 0.0, 0.0, false, 0.0)
+    expect not s.key_hit(0)
+    sketch_step(&s, 0.55, 0.0, 0.0, false, 0.0)
+    expect s.key_hit(0)
+    s.keys[0] = 0
+    sketch_step(&s, 0.9, 0.0, 0.0, false, 0.0)
+    expect not s.key_hit(0)
+    sketch_free(&s)
+}
+
+test "a field takes keys after a click and not before" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let text: ptr<u8> = calloc(8, 1) as ptr<u8>
+    expect not tap(&s, text, 4, false)
+    expect strcmp(text as string, "") == 0
+    click(&s, text, 60.0, 46.0)
+    expect tap(&s, text, 4, true)
+    expect tap(&s, text, 34, false)
+    expect strcmp(text as string, "Hi") == 0
+    sketch_free(&s)
+}
+
+test "the caret moves, delete takes the character before it, and the text stops at its size" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let text: ptr<u8> = calloc(8, 1) as ptr<u8>
+    click(&s, text, 60.0, 46.0)
+    tap(&s, text, 0, false)
+    tap(&s, text, 11, false)
+    tap(&s, text, 8, false)
+    expect strcmp(text as string, "abc") == 0
+    tap(&s, text, K_LEFT, false)
+    expect tap(&s, text, K_DELETE, false)
+    expect strcmp(text as string, "ac") == 0
+    tap(&s, text, 7, false)
+    expect strcmp(text as string, "axc") == 0
+    for i in 0 to 9 {
+        tap(&s, text, 6, false)
+    }
+    # Eight bytes hold seven characters and the zero at the end.
+    expect strcmp(text as string, "axzzzzc") == 0
+    sketch_free(&s)
+}
+
+test "Return and a click elsewhere take the keys away" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let text: ptr<u8> = calloc(8, 1) as ptr<u8>
+    click(&s, text, 60.0, 46.0)
+    tap(&s, text, 0, false)
+    tap(&s, text, K_RETURN, false)
+    expect not tap(&s, text, 0, false)
+    click(&s, text, 60.0, 46.0)
+    tap(&s, text, 1, false)
+    click(&s, text, 280.0, 90.0)
+    expect not tap(&s, text, 2, false)
+    expect strcmp(text as string, "as") == 0
+    sketch_free(&s)
+}
+
+test "a click in the text puts the caret there" {
+    let mut s: Sketch = sketch_new(300, 100, 1.0)
+    let text: ptr<u8> = calloc(8, 1) as ptr<u8>
+    click(&s, text, 60.0, 46.0)
+    tap(&s, text, 46, false)
+    tap(&s, text, 46, false)
+    tap(&s, text, 46, false)
+    # Left of the first letter.
+    click(&s, text, 26.0, 46.0)
+    tap(&s, text, 34, false)
+    expect strcmp(text as string, "immm") == 0
+    sketch_free(&s)
+}
+
+function menu_step(s: ptr<Sketch>, index: ptr<i32>, x: f64, y: f64, down: bool) -> bool {
+    clock = clock + 0.02
+    sketch_step(s, clock, x, y, down, 0.0)
+    return s.dropdown("Sine|Saw|Square", index, 20.0, 20.0, 160.0)
+}
+
+function menu_click(s: ptr<Sketch>, index: ptr<i32>, x: f64, y: f64) -> i32 {
+    let mut changes: i32 = 0
+    for i in 0 to 4 {
+        if menu_step(s, index, x, y, i == 1) {
+            changes = changes + 1
+        }
+    }
+    return changes
+}
+
+test "a dropdown opens on a click and takes the name that is clicked" {
+    let mut s: Sketch = sketch_new(300, 200, 1.0)
+    let mut k: i32 = 0
+    # A click where the list will be does nothing while it is closed.
+    expect menu_click(&s, &k, 60.0, 110.0) == 0
+    expect s.menu == 0
+    expect menu_click(&s, &k, 60.0, 32.0) == 0
+    expect s.menu != 0
+    # The third row of the list.
+    expect menu_click(&s, &k, 60.0, 20.0 + 26.0 + 8.0 + 26.0 * 2.5) == 1
+    expect k == 2
+    expect s.menu == 0
+    sketch_free(&s)
+}
+
+test "an open dropdown follows the arrow keys and closes on Escape or a click outside" {
+    let mut s: Sketch = sketch_new(300, 200, 1.0)
+    let mut k: i32 = 0
+    menu_click(&s, &k, 60.0, 32.0)
+    s.keys[K_DOWN] = 1
+    expect menu_step(&s, &k, 0.0, 0.0, false)
+    s.keys[K_DOWN] = 0
+    expect k == 1
+    s.keys[K_ESCAPE] = 1
+    menu_step(&s, &k, 0.0, 0.0, false)
+    s.keys[K_ESCAPE] = 0
+    expect s.menu == 0
+    menu_click(&s, &k, 60.0, 32.0)
+    expect s.menu != 0
+    expect menu_click(&s, &k, 280.0, 180.0) == 0
+    expect s.menu == 0 and k == 1
+    sketch_free(&s)
+}

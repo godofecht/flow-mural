@@ -1,0 +1,117 @@
+# @module mural.sets
+# Two more controls in the style of mural.widgets: a column of radio buttons and a slider with
+# two ends.
+
+import .sketch { Sketch, hover }
+import .canvas { Canvas, save, restore, fill, fill_a, no_fill, stroke, no_stroke, stroke_width }
+import .shapes { round_rect, circle }
+import .text { text, text_width, text_size, text_font, text_align, text_baseline, num, ALIGN_LEFT, ALIGN_RIGHT, BASE_MIDDLE, BASE_LINE }
+import .font { FONT_REGULAR }
+import .widgets { ui_id, ui_press, clamp01, decimals_for, theme_accent, theme_ink, theme_track }
+import .controls { names_count, names_at }
+
+# One of several names as a column of round buttons, such as "Low|Band|High". Rows are 24 apart.
+export function radio(s: ptr<Sketch>, names: string, index: ptr<i32>, x: f64, y: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let n: i32 = names_count(names)
+    let before: i32 = index[0]
+    c.save()
+    c.text_font(FONT_REGULAR)
+    c.text_size(12.0)
+    c.text_align(ALIGN_LEFT)
+    c.text_baseline(BASE_MIDDLE)
+    for k in 0 to n {
+        let ry: f64 = y + (k as f64) * 24.0
+        let name: string = names_at(names, k)
+        let inside: bool = s.hover(x, ry, 26.0 + c.text_width(name), 20.0)
+        let state: i32 = ui_press(s, ui_id(23, x, ry), inside)
+        if state == 3 and inside {
+            index[0] = k
+        }
+        c.no_fill()
+        c.stroke_width(1.5)
+        if k == index[0] {
+            c.stroke(theme_accent())
+        } else {
+            c.stroke(theme_track())
+        }
+        c.circle(x + 9.0, ry + 10.0, 8.0)
+        c.no_stroke()
+        if k == index[0] {
+            c.fill(theme_accent())
+            c.circle(x + 9.0, ry + 10.0, 4.0)
+        }
+        c.fill_a(theme_ink(), 0.85)
+        c.text(name, x + 26.0, ry + 10.0)
+    }
+    c.restore()
+    return index[0] != before
+}
+
+# A slider of width w with a low and a high end, for a range such as a band of frequencies. The
+# nearer end follows the pointer, and the ends do not cross.
+export function range_slider(s: ptr<Sketch>, label: string, low: ptr<f64>, high: ptr<f64>, lo: f64, hi: f64, x: f64, y: f64, w: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let id: i32 = ui_id(24, x, y)
+    let ty: f64 = y + 20.0
+    let inside: bool = s.hover(x - 6.0, y + 8.0, w + 12.0, 24.0)
+    let a0: f64 = low[0]
+    let b0: f64 = high[0]
+    let mut a: f64 = clamp01((low[0] - lo) / (hi - lo))
+    let mut b: f64 = clamp01((high[0] - lo) / (hi - lo))
+    let state: i32 = ui_press(s, id, inside)
+    let at: f64 = clamp01((s.mouse_x - x) / w)
+    if state == 1 {
+        # The end that is nearer to the click is the one that moves. 1 is the low end.
+        let mut da: f64 = at - a
+        if da < 0.0 {
+            da = -da
+        }
+        let mut db: f64 = at - b
+        if db < 0.0 {
+            db = -db
+        }
+        if da < db or (da == db and at < a) {
+            s.ui_value = 1.0
+        } else {
+            s.ui_value = 2.0
+        }
+    }
+    if state == 1 or state == 2 {
+        if s.ui_value == 1.0 {
+            a = at
+            if a > b {
+                a = b
+            }
+        } else {
+            b = at
+            if b < a {
+                b = a
+            }
+        }
+    }
+    low[0] = lo + (hi - lo) * a
+    high[0] = lo + (hi - lo) * b
+    c.save()
+    c.no_stroke()
+    c.text_font(FONT_REGULAR)
+    c.text_size(11.0)
+    c.text_baseline(BASE_LINE)
+    c.text_align(ALIGN_LEFT)
+    c.fill_a(theme_ink(), 0.7)
+    c.text(label, x, y + 8.0)
+    c.text_align(ALIGN_RIGHT)
+    c.fill(theme_ink())
+    let places: i32 = decimals_for(lo, hi)
+    c.text(num(high[0], places), x + w, y + 8.0)
+    c.text(num(low[0], places), x + w - 44.0, y + 8.0)
+    c.fill(theme_track())
+    c.round_rect(x, ty - 2.0, w, 4.0, 2.0)
+    c.fill(theme_accent())
+    c.round_rect(x + w * a, ty - 2.0, w * (b - a), 4.0, 2.0)
+    c.fill(theme_ink())
+    c.circle(x + w * a, ty, 6.0)
+    c.circle(x + w * b, ty, 6.0)
+    c.restore()
+    return low[0] != a0 or high[0] != b0
+}
