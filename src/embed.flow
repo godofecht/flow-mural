@@ -6,6 +6,7 @@
 # The sketch file needs one function named `draw` that takes a ptr<Sketch>. `tools/embed.flow`
 # writes the two lines that join it to this module and builds the library.
 
+import .canvas { canvas_trim }
 import .sketch { Sketch, sketch_new, sketch_free, sketch_resize, sketch_step, param_set, param_name, SPECTRUM_BINS, WAVE_SAMPLES, KEY_SLOTS }
 
 import .sound { Sound, sound_new, sound_feed }
@@ -42,6 +43,13 @@ function mural_destroy(e: ptr<Embedded>) -> void {
 @flow_api
 function mural_resize(e: ptr<Embedded>, w: i32, h: i32, scale: f64) -> void {
     sketch_resize(&e.s, w, h, scale)
+}
+
+# Gives back the spare buffers of the sketch, for a host that stops drawing it for a while. The
+# picture stays. A sketch that keeps drawing gives them back by itself when they go unused.
+@flow_api
+function mural_trim(e: ptr<Embedded>) -> void {
+    canvas_trim(&e.s.c)
 }
 
 # Starts the frame at `time` seconds. Call the draw function of the sketch next, then read the

@@ -16,6 +16,7 @@
 # A clip inside a clip keeps the part that both cover. Shape clips have soft edges like fills do.
 
 import .canvas { Canvas }
+import .mem { big_new, big_free }
 import .compose { canvas_add_fill }
 import .path { path_clear, path_rect }
 import .mat { Mat, mat_x, mat_y }
@@ -49,8 +50,9 @@ export function end_clip(c: ptr<Canvas>) -> void {
         raster_done(&c.ras)
         return
     }
+    c.idle_mask = 0
     if c.mask_stack == null {
-        c.mask_stack = calloc(size * (CLIP_LEVELS as i64), 1) as ptr<u8>
+        c.mask_stack = big_new(size * (CLIP_LEVELS as i64))
     }
     let level: i32 = c.mask_depth
     let mask: ptr<u8> = &c.mask_stack[(level as i64) * size]

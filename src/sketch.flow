@@ -11,6 +11,7 @@
 #     }
 
 import .canvas { Canvas, canvas_new, canvas_free, begin_frame }
+import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
@@ -133,9 +134,7 @@ export function sketch_free(s: ptr<Sketch>) -> void {
     free(s.param_start as ptr<void>)
     free(s.spectrum as ptr<void>)
     free(s.wave as ptr<void>)
-    if s.rgb != null {
-        free(s.rgb as ptr<void>)
-    }
+    s.rgb = big_free(s.rgb)
 }
 
 # Gives the sketch a new size. The picture starts empty and the controls keep their values.
@@ -144,10 +143,7 @@ export function sketch_resize(s: ptr<Sketch>, w: i32, h: i32, scale: f64) -> voi
     s.c = canvas_new(w, h, scale)
     s.width = w as f64
     s.height = h as f64
-    if s.rgb != null {
-        free(s.rgb as ptr<void>)
-        s.rgb = null
-    }
+    s.rgb = big_free(s.rgb)
 }
 
 # Starts a frame at `time` seconds with the pointer at x, y. The canvas settings start fresh and

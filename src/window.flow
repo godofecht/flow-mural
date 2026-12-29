@@ -20,6 +20,7 @@ import "stdlib/gfx.flow"
 import .sketch { Sketch, sketch_new, sketch_step, sketch_resize, K_TAB }
 import .surface { surface_to_rgb }
 import .panel { panel_draw }
+import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
@@ -35,7 +36,7 @@ export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
     }
     let mut s: Sketch = sketch_new(w, h, scale)
     s.window = g.ctx
-    s.rgb = calloc((s.c.s.w as i64) * (s.c.s.h as i64) * 3, 1) as ptr<u8>
+    s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
     return s
 }
 
@@ -65,9 +66,9 @@ export function frame(s: ptr<Sketch>) -> bool {
     if m.width > 0 and m.scale >= 1.0 and (m.width != s.c.s.w or m.height != s.c.s.h) {
         sketch_resize(s, s.width as i32, s.height as i32, m.scale)
         if s.c.s.w == m.width and s.c.s.h == m.height {
-            s.rgb = calloc((m.width as i64) * (m.height as i64) * 3, 1) as ptr<u8>
+            s.rgb = big_new((m.width as i64) * (m.height as i64) * 3)
         } else {
-            s.rgb = calloc((s.c.s.w as i64) * (s.c.s.h as i64) * 3, 1) as ptr<u8>
+            s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
         }
     }
     let now: f64 = gfx_time_ms(g)

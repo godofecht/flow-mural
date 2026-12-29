@@ -84,6 +84,17 @@ int main(int argc, char** argv)
     for (int i = 1; i <= 30; i++)
         tp = frame(twin, i / 60.0);
     check(differing(tp, px, bytes) == 0, "two runs give the same bytes");
+    /* A trim keeps the picture, and the next frame draws as it would have. */
+    destroy_fn trim = (destroy_fn)dlsym(lib, "mural_trim");
+    check(trim != NULL, "trim is exported");
+    if (trim) {
+        trim(twin);
+        check(differing(tp, px, bytes) == 0, "a trim keeps the picture");
+        const uint8_t* after = frame(twin, 31 / 60.0);
+        const uint8_t* plain = frame(m, 31 / 60.0);
+        check(differing(after, plain, bytes) == 0, "the frame after a trim is the same");
+        px = plain;
+    }
     destroy(twin);
 
     int n = count(m);

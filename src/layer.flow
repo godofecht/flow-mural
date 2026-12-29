@@ -14,6 +14,7 @@
 import .canvas { Canvas }
 import .blend { blend_span, BLEND_NORMAL }
 import .fx { blur }
+import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
@@ -35,8 +36,9 @@ export function layer_begin(c: ptr<Canvas>) -> void {
         return
     }
     let bytes: i64 = layer_bytes(c)
+    c.idle_layer = 0
     if c.layer_mem == null {
-        c.layer_mem = calloc(bytes * (LAYER_DEPTH as i64), 1) as ptr<u8>
+        c.layer_mem = big_new(bytes * (LAYER_DEPTH as i64))
     }
     if c.layer_depth == 0 {
         c.layer_base = c.s.px
@@ -121,7 +123,7 @@ export function layer_end_shadow(c: ptr<Canvas>, dx: f64, dy: f64, radius: f64, 
     let h: i32 = c.s.h
     let bytes: i64 = layer_bytes(c)
     if c.layer_tmp == null {
-        c.layer_tmp = calloc(bytes, 1) as ptr<u8>
+        c.layer_tmp = big_new(bytes)
     }
     let shade: ptr<u8> = c.layer_tmp
     memset(shade as ptr<void>, 0, bytes)

@@ -1,0 +1,168 @@
+# Checks that spare buffers are given back when they go unused, and that drawing is the same after.
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, sketch_resize }
+import mural.canvas { Canvas, canvas_new, canvas_free, canvas_trim, begin_frame, pixel, background, fill, no_stroke, TRIM_FRAMES }
+import mural.shapes { rect, circle }
+import mural.clip { begin_clip, end_clip }
+import mural.layer { layer_begin, layer_end, layer_end_shadow }
+import mural.fx { blur, feedback }
+import mural.mem { big_new, big_free }
+
+extern {
+    function getpid() -> i32
+    function proc_pid_rusage(pid: i32, flavor: i32, buffer: ptr<u8>) -> i32
+    function calloc(n: i64, size: i64) -> ptr<void>
+}
+
+function red(v: u32) -> i32 {
+    return ((v >> 16) & 255) as i32
+}
+
+# The physical footprint of this process in megabytes, or -1 where the system does not tell.
+function held() -> f64 {
+    let usage: ptr<u8> = calloc(512, 1) as ptr<u8>
+    if proc_pid_rusage(getpid(), 2, usage) != 0 {
+        return -1.0
+    }
+    let words: ptr<i64> = usage as ptr<i64>
+    return (words[9] as f64) / 1048576.0
+}
+
+# One frame that uses a clip, a layer with a shadow, a blur and feedback.
+function busy(c: ptr<Canvas>) -> void {
+    c.begin_frame()
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.begin_clip()
+    c.rect(0.0, 0.0, 50.0, 100.0)
+    c.end_clip()
+    c.layer_begin()
+    c.rect(20.0, 20.0, 60.0, 60.0)
+    c.layer_end_shadow(2.0, 2.0, 2.0, 0x000000, 0.5)
+    c.blur(1.0)
+    c.feedback(1.0, 0.0, 0.5)
+}
+
+function spare(c: ptr<Canvas>) -> i32 {
+    let mut n: i32 = 0
+    if c.scratch_a != null {
+        n = n + 1
+    }
+    if c.layer_mem != null {
+        n = n + 1
+    }
+    if c.layer_tmp != null {
+        n = n + 1
+    }
+    if c.mask_stack != null {
+        n = n + 1
+    }
+    return n
+}
+
+test "a large buffer starts zeroed, holds what is written and can be given back" {
+    let p: ptr<u8> = big_new(3000000)
+    expect p != null
+    expect (p[0] as i32) == 0 and (p[2999999] as i32) == 0
+    p[0] = 7
+    p[2999999] = 9
+    expect (p[0] as i32) == 7 and (p[2999999] as i32) == 9
+    expect big_free(p) == null
+    expect big_free(null) == null
+}
+
+test "spare buffers come on first use and go when they are unused" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.begin_frame()
+    c.background(0x000000)
+    expect spare(c) == 0
+    busy(c)
+    expect spare(c) == 4
+    # One frame short of the limit they are all still here.
+    for i in 0 to (TRIM_FRAMES - 1) {
+        c.begin_frame()
+    }
+    expect spare(c) == 4
+    c.begin_frame()
+    expect spare(c) == 0
+    canvas_free(c)
+}
+
+test "a buffer that is used in every frame stays" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    busy(c)
+    for i in 0 to (TRIM_FRAMES * 2) {
+        c.begin_frame()
+        c.blur(1.0)
+    }
+    expect c.scratch_a != null
+    expect c.layer_mem == null and c.mask_stack == null and c.layer_tmp == null
+    canvas_free(c)
+}
+
+test "a frame draws the same after its buffers were given back" {
+    let mut cv: Canvas = canvas_new(100, 100, 1.0)
+    let c: ptr<Canvas> = &cv
+    busy(c)
+    let inside: u32 = pixel(c, 30, 50)
+    let clipped: u32 = pixel(c, 70, 50)
+    let edge: u32 = pixel(c, 19, 50)
+    # The clip of the frame is still set, and a trim would take its mask away.
+    canvas_trim(c)
+    expect spare(c) == 4
+    c.begin_frame()
+    canvas_trim(c)
+    expect spare(c) == 0
+    busy(c)
+    expect pixel(c, 30, 50) == inside
+    expect pixel(c, 70, 50) == clipped
+    expect pixel(c, 19, 50) == edge
+    expect red(inside) > red(clipped)
+    canvas_free(c)
+}
+
+test "a trim inside a layer does nothing" {
+    let mut cv: Canvas = canvas_new(60, 60, 1.0)
+    let c: ptr<Canvas> = &cv
+    c.begin_frame()
+    c.background(0x000000)
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.layer_begin()
+    c.rect(0.0, 0.0, 60.0, 60.0)
+    canvas_trim(c)
+    expect c.layer_mem != null
+    c.layer_end()
+    expect red(pixel(c, 30, 30)) == 255
+    canvas_free(c)
+}
+
+test "the system gets the memory back" {
+    let start: f64 = held()
+    if start < 0.0 {
+        return
+    }
+    let mut s: Sketch = sketch_new(1000, 1000, 1.0)
+    let c: ptr<Canvas> = &s.c
+    sketch_step(&s, 0.0, 0.0, 0.0, false, 0.0)
+    c.background(0x102030)
+    c.no_stroke()
+    c.fill(0xffffff)
+    c.rect(0.0, 0.0, 1000.0, 1000.0)
+    c.layer_begin()
+    c.rect(0.0, 0.0, 1000.0, 1000.0)
+    c.layer_end()
+    c.blur(4.0)
+    let full: f64 = held()
+    # A picture and a rasteriser of 4 MB each, a layer of 4 MB and a blur copy.
+    expect full - start > 12.0
+    canvas_trim(c)
+    let lean: f64 = held()
+    expect full - lean > 4.0
+    # What stays is the picture and the rasteriser.
+    expect lean - start < 9.5
+    sketch_free(&s)
+    expect held() - start < 1.0
+}

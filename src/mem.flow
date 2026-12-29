@@ -1,0 +1,55 @@
+# @module mural.mem
+# Large buffers, such as a picture of the size of the canvas. They are mapped pages of their own, so
+# giving one back returns its memory to the system at once. A buffer from `calloc` that is freed can
+# stay with the process for as long as it runs.
+
+extern {
+    function mmap(addr: ptr<void>, len: i64, prot: i32, flags: i32, fd: i32, offset: i64) -> ptr<void>
+    function munmap(addr: ptr<void>, len: i64) -> i32
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+}
+
+# Room in front of each buffer for its size and how it was made. Two words keep the buffer aligned.
+const HEAD: i64 = 16
+const MAPPED: i64 = 0x6d7572616c
+# Read and write, private, and backed by no file. The last flag has this value on macOS. Where it
+# means something else the map fails and `calloc` serves.
+const PROT: i32 = 3
+const FLAGS: i32 = 0x1002
+
+# A buffer of `bytes` zeroed bytes.
+export function big_new(bytes: i64) -> ptr<u8> {
+    let whole: i64 = bytes + HEAD
+    let m: ptr<void> = mmap(null, whole, PROT, FLAGS, -1, 0)
+    let mut head: ptr<i64> = m as ptr<i64>
+    let mapped: bool = (m as i64) != -1 and m != null
+    if not mapped {
+        head = calloc(whole, 1) as ptr<i64>
+        if head == null {
+            return null
+        }
+    }
+    head[0] = whole
+    if mapped {
+        head[1] = MAPPED
+    } else {
+        head[1] = 0
+    }
+    let bytes_at: ptr<u8> = head as ptr<u8>
+    return &bytes_at[HEAD]
+}
+
+# Gives a buffer from `big_new` back and returns null, to store in its place.
+export function big_free(p: ptr<u8>) -> ptr<u8> {
+    if p == null {
+        return null
+    }
+    let head: ptr<i64> = ((p as i64) - HEAD) as ptr<i64>
+    if head[1] == MAPPED {
+        munmap(head as ptr<void>, head[0])
+    } else {
+        free(head as ptr<void>)
+    }
+    return null
+}

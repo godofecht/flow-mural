@@ -12,6 +12,7 @@ import .surface { Surface, surface_new, surface_free, surface_clear, surface_get
 import .raster { Raster, raster_new, raster_free, raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
 import .paint { Paint, Gradient, paint_solid, paint_span, PAINT_LINEAR, PAINT_RADIAL, PAINT_CONIC, SPREAD_PAD, GRAD_MAX_STOPS, GRAD_LUT }
 import .blend { blend_span, BLEND_NORMAL }
+import .mem { big_new, big_free }
 import .path { Path, path_new, path_free, path_clear, path_first, path_last }
 import .stroke { StrokeStyle, stroke_path, dash_path, CAP_BUTT, JOIN_MITER }
 
@@ -78,7 +79,11 @@ export struct Canvas {
     layer_mem: ptr<u8>,
     layer_tmp: ptr<u8>,
     layer_base: ptr<u8>,
-    layer_depth: i32
+    layer_depth: i32,
+    idle_scratch: i32,
+    idle_prev: i32,
+    idle_layer: i32,
+    idle_mask: i32
 }
 
 function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
@@ -140,20 +145,25 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         layer_mem: null,
         layer_tmp: null,
         layer_base: null,
-        layer_depth: 0
+        layer_depth: 0,
+        idle_scratch: 0,
+        idle_prev: 0,
+        idle_layer: 0,
+        idle_mask: 0
     }
 }
 
 export function canvas_free(c: ptr<Canvas>) -> void {
     if c.layer_depth > 0 {
         c.s.px = c.layer_base
+        c.layer_depth = 0
     }
-    if c.layer_mem != null {
-        free(c.layer_mem as ptr<void>)
-    }
-    if c.layer_tmp != null {
-        free(c.layer_tmp as ptr<void>)
-    }
+    c.layer_mem = big_free(c.layer_mem)
+    c.layer_tmp = big_free(c.layer_tmp)
+    c.mask_stack = big_free(c.mask_stack)
+    c.scratch_a = big_free(c.scratch_a)
+    c.scratch_b = big_free(c.scratch_b)
+    c.prev = big_free(c.prev)
     surface_free(&c.s)
     raster_free(&c.ras)
     path_free(&c.path)
@@ -169,37 +179,71 @@ export function canvas_free(c: ptr<Canvas>) -> void {
     if c.mask != null {
         free(c.mask as ptr<void>)
     }
-    if c.mask_stack != null {
-        free(c.mask_stack as ptr<void>)
+}
+
+# A spare buffer that no frame has used for this many frames is given back.
+export const TRIM_FRAMES: i32 = 90
+
+# Gives back every spare buffer now: the ones for effects, layers, clips and feedback. Each comes
+# back on its next use. The picture of the last frame that feedback keeps is lost. Not for use
+# inside a layer or a clip.
+export function canvas_trim(c: ptr<Canvas>) -> void {
+    if c.layer_depth > 0 or c.clipping or c.st.mask != 0 {
+        return
     }
-    if c.scratch_a != null {
-        free(c.scratch_a as ptr<void>)
+    c.scratch_a = big_free(c.scratch_a)
+    c.scratch_b = big_free(c.scratch_b)
+    c.prev = big_free(c.prev)
+    c.layer_mem = big_free(c.layer_mem)
+    c.layer_tmp = big_free(c.layer_tmp)
+    c.mask_stack = big_free(c.mask_stack)
+    c.mask_depth = 0
+}
+
+# Counts a frame for each kind of spare buffer and gives back the kinds that have gone unused.
+function canvas_age(c: ptr<Canvas>) -> void {
+    c.idle_scratch = c.idle_scratch + 1
+    c.idle_prev = c.idle_prev + 1
+    c.idle_layer = c.idle_layer + 1
+    c.idle_mask = c.idle_mask + 1
+    if c.idle_scratch == TRIM_FRAMES {
+        c.scratch_a = big_free(c.scratch_a)
+        c.scratch_b = big_free(c.scratch_b)
     }
-    if c.scratch_b != null {
-        free(c.scratch_b as ptr<void>)
+    if c.idle_prev == TRIM_FRAMES {
+        c.prev = big_free(c.prev)
     }
-    if c.prev != null {
-        free(c.prev as ptr<void>)
+    if c.idle_layer == TRIM_FRAMES {
+        c.layer_mem = big_free(c.layer_mem)
+        c.layer_tmp = big_free(c.layer_tmp)
+    }
+    if c.idle_mask == TRIM_FRAMES {
+        c.mask_stack = big_free(c.mask_stack)
     }
 }
 
 # Two spare pictures of the same size as the canvas, for effects. Made on first use.
 export function canvas_scratch(c: ptr<Canvas>, which: i32) -> ptr<u8> {
     let bytes: i64 = (c.s.w as i64) * (c.s.h as i64) * 4
+    if which == 0 or which == 1 {
+        c.idle_scratch = 0
+    } else {
+        c.idle_prev = 0
+    }
     if which == 0 {
         if c.scratch_a == null {
-            c.scratch_a = calloc(bytes, 1) as ptr<u8>
+            c.scratch_a = big_new(bytes)
         }
         return c.scratch_a
     }
     if which == 1 {
         if c.scratch_b == null {
-            c.scratch_b = calloc(bytes, 1) as ptr<u8>
+            c.scratch_b = big_new(bytes)
         }
         return c.scratch_b
     }
     if c.prev == null {
-        c.prev = calloc(bytes, 1) as ptr<u8>
+        c.prev = big_new(bytes)
     }
     return c.prev
 }
@@ -217,6 +261,7 @@ export function begin_frame(c: ptr<Canvas>) -> void {
         c.s.px = c.layer_base
         c.layer_depth = 0
     }
+    canvas_age(c)
     path_clear(&c.path)
 }
 

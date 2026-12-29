@@ -3,6 +3,8 @@
 # blue, alpha, row 0 at the top. Colour is premultiplied by alpha. Every drawing call in the
 # library ends in a Surface, so a window, a recorded frame and a test all see the same pixels.
 
+import .mem { big_new, big_free }
+
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
@@ -24,15 +26,12 @@ export struct Surface {
 }
 
 export function surface_new(w: i32, h: i32) -> Surface {
-    let p: ptr<u8> = calloc((w as i64) * (h as i64) * 4, 1) as ptr<u8>
+    let p: ptr<u8> = big_new((w as i64) * (h as i64) * 4)
     return Surface { px: p, w: w, h: h }
 }
 
 export function surface_free(s: ptr<Surface>) -> void {
-    if s.px != null {
-        free(s.px as ptr<void>)
-    }
-    s.px = null
+    s.px = big_free(s.px)
     s.w = 0
     s.h = 0
 }

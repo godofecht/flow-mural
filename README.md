@@ -115,6 +115,7 @@ puts it on a layer. Each named value of the sketch is an input that variables an
 | `widgets`, `controls` | Knob, slider, toggle, button, XY pad, checkbox, choice, tabs, stepper, fader, number box, progress bar, themes |
 | `viz`, `panel` | Meter, scope, spectrum bars, a panel of named values |
 | `sketch`, `window`, `embed` | The sketch loop, pointer and keys, named values, the window, the C interface |
+| `mem` | Large buffers on pages of their own, which return to the system when freed |
 
 Pixels stay between frames in the window, in a recording and in a host. A recording is the same
 bytes on every run.
@@ -170,10 +171,29 @@ silicon laptop, across runs:
 | Rings and bloom | 10 to 14 |
 | Rings and blur | 12 to 17 |
 
+## Memory
+
+`flow run bench/memory.flow` prints the physical footprint of one sketch at 1280 by 800 points
+with two pixels a point, which is 2560 by 1600 pixels.
+
+| State | Megabytes |
+| --- | --- |
+| Drawing shapes | 33 |
+| With a clip | 36 |
+| With a layer that casts a shadow | 70 |
+| With blur, bloom and feedback as well | 87 |
+| 90 frames after the last layer, clip or effect | 33 |
+| After `sketch_free` | 1 |
+
+A sketch always holds its picture and one buffer of the same size that turns outlines into
+coverage. Layers, clips and effects take a spare buffer each on first use. A spare buffer that
+no frame has used for 90 frames goes back to the system, and `canvas_trim` gives them all back at
+once. A host calls `mural_trim` for a sketch it has stopped drawing.
+
 ## Tests
 
 ```
-flow test              90 checks of pixels, motion, effects, text, controls, clips, blends, layers, pictures and sound
+flow test              96 checks of pixels, motion, effects, text, controls, clips, blends, layers, pictures, sound and memory
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo

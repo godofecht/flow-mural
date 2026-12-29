@@ -1,0 +1,69 @@
+# Prints the memory a sketch holds as it uses more of the library, at 1280 by 800 points and two
+# pixels a point. The number is the physical footprint, which counts compressed and swapped pages.
+# Run: flow run bench/memory.flow
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step }
+import mural.canvas { Canvas, background, fill, no_stroke }
+import mural.shapes { circle, rect }
+import mural.clip { begin_clip, end_clip }
+import mural.layer { layer_begin, layer_end_shadow }
+import mural.fx { blur, bloom, feedback }
+
+extern {
+    function getpid() -> i32
+    function proc_pid_rusage(pid: i32, flavor: i32, buffer: ptr<u8>) -> i32
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function printf(fmt: string, ...) -> i32
+}
+
+let mut usage: ptr<u8> = null
+
+# The physical footprint of this process in megabytes.
+function held() -> f64 {
+    if usage == null {
+        usage = calloc(512, 1) as ptr<u8>
+    }
+    proc_pid_rusage(getpid(), 2, usage)
+    let words: ptr<i64> = usage as ptr<i64>
+    return (words[9] as f64) / 1048576.0
+}
+
+function plain(s: ptr<Sketch>, t: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    sketch_step(s, t, 0.0, 0.0, false, 0.0)
+    c.background(0x0b0d12)
+    c.no_stroke()
+    c.fill(0xffd166)
+    c.circle(640.0, 400.0, 380.0)
+    c.rect(0.0, 0.0, 1280.0, 800.0)
+}
+
+function main() -> i32 {
+    let empty: f64 = held()
+    let mut s: Sketch = sketch_new(1280, 800, 2.0)
+    let c: ptr<Canvas> = &s.c
+    printf("an empty process        %7.1f MB\n", empty)
+    printf("a new sketch            %7.1f MB\n", held())
+    plain(&s, 0.0)
+    printf("shapes                  %7.1f MB\n", held())
+    c.begin_clip()
+    c.circle(640.0, 400.0, 300.0)
+    c.end_clip()
+    c.rect(0.0, 0.0, 1280.0, 800.0)
+    printf("and a clip              %7.1f MB\n", held())
+    c.layer_begin()
+    c.rect(100.0, 100.0, 1000.0, 600.0)
+    c.layer_end_shadow(0.0, 8.0, 12.0, 0x000000, 0.5)
+    printf("and a layer with shadow %7.1f MB\n", held())
+    c.blur(8.0)
+    c.bloom(0.5, 1.0, 24.0)
+    printf("and blur and bloom      %7.1f MB\n", held())
+    c.feedback(1.01, 0.0, 0.9)
+    printf("and feedback            %7.1f MB\n", held())
+    for i in 0 to 400 {
+        plain(&s, 1.0 + (i as f64) / 60.0)
+    }
+    printf("400 plain frames later  %7.1f MB\n", held())
+    sketch_free(&s)
+    printf("after it is freed       %7.1f MB\n", held())
+    return 0
+}

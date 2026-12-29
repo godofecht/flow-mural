@@ -1,10 +1,13 @@
 # @module mural.raster
 # Turns outlines into coverage. Each edge adds its signed area to an accumulation buffer. A running
 # sum along a row then gives the exact share of every pixel that the shape covers, for any edge
-# angle. The buffer has two spare columns so an edge on the right border stays in bounds.
+# angle. The buffer has two spare columns so an edge on the right border stays in bounds. It holds
+# single precision, which is half the memory and more exact than a pixel can show.
 #
 # Edges left of the picture still count toward the winding, so they are moved onto column 0. Edges
 # right of the picture are moved onto the last column, where they change nothing that is drawn.
+
+import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
@@ -17,7 +20,7 @@ export const FILL_NONZERO: i32 = 0
 export const FILL_EVENODD: i32 = 1
 
 export struct Raster {
-    acc: ptr<f64>,
+    acc: ptr<f32>,
     w: i32,
     h: i32,
     stride: i32,
@@ -29,14 +32,12 @@ export struct Raster {
 
 export function raster_new(w: i32, h: i32) -> Raster {
     let stride: i32 = w + 2
-    let a: ptr<f64> = calloc((stride as i64) * ((h + 1) as i64), 8) as ptr<f64>
+    let a: ptr<f32> = big_new((stride as i64) * ((h + 1) as i64) * 4) as ptr<f32>
     return Raster { acc: a, w: w, h: h, stride: stride, bx0: w, by0: h, bx1: 0, by1: 0 }
 }
 
 export function raster_free(r: ptr<Raster>) -> void {
-    if r.acc != null {
-        free(r.acc as ptr<void>)
-    }
+    big_free(r.acc as ptr<u8>)
     r.acc = null
 }
 
@@ -80,7 +81,7 @@ function ras_seg(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
     if yend > r.by1 {
         r.by1 = yend
     }
-    let a: ptr<f64> = r.acc
+    let a: ptr<f32> = r.acc
     for y in ystart to yend {
         let row: i32 = y * r.stride
         let mut top: f64 = y as f64
@@ -112,27 +113,27 @@ function ras_seg(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
         }
         if xbi <= xai + 1 {
             let xmf: f64 = 0.5 * (x + xnext) - xaf
-            a[row + xai] = a[row + xai] + d - d * xmf
-            a[row + xai + 1] = a[row + xai + 1] + d * xmf
+            a[row + xai] = ((a[row + xai] as f64) + d - d * xmf) as f32
+            a[row + xai + 1] = ((a[row + xai + 1] as f64) + d * xmf) as f32
         } else {
             let s: f64 = 1.0 / (xb - xa)
             let x0f: f64 = xa - xaf
             let a0: f64 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f)
             let x1f: f64 = xb - xbc + 1.0
             let am: f64 = 0.5 * s * x1f * x1f
-            a[row + xai] = a[row + xai] + d * a0
+            a[row + xai] = ((a[row + xai] as f64) + d * a0) as f32
             if xbi == xai + 2 {
-                a[row + xai + 1] = a[row + xai + 1] + d * (1.0 - a0 - am)
+                a[row + xai + 1] = ((a[row + xai + 1] as f64) + d * (1.0 - a0 - am)) as f32
             } else {
                 let a1: f64 = s * (1.5 - x0f)
-                a[row + xai + 1] = a[row + xai + 1] + d * (a1 - a0)
+                a[row + xai + 1] = ((a[row + xai + 1] as f64) + d * (a1 - a0)) as f32
                 for xi in (xai + 2) to (xbi - 1) {
-                    a[row + xi] = a[row + xi] + d * s
+                    a[row + xi] = ((a[row + xi] as f64) + d * s) as f32
                 }
                 let a2: f64 = a1 + ((xbi - xai - 3) as f64) * s
-                a[row + xbi - 1] = a[row + xbi - 1] + d * (1.0 - a2 - am)
+                a[row + xbi - 1] = ((a[row + xbi - 1] as f64) + d * (1.0 - a2 - am)) as f32
             }
-            a[row + xbi] = a[row + xbi] + d * am
+            a[row + xbi] = ((a[row + xbi] as f64) + d * am) as f32
         }
         x = xnext
     }
@@ -203,14 +204,19 @@ export function raster_row(r: ptr<Raster>, y: i32, rule: i32, out: ptr<f64>) -> 
     let x0: i32 = raster_x0(r)
     let x1: i32 = raster_x1(r)
     let row: i32 = y * r.stride
-    let a: ptr<f64> = r.acc
+    let a: ptr<f32> = r.acc
     let mut sum: f64 = 0.0
     for x in x0 to x1 {
-        sum = sum + a[row + x]
-        a[row + x] = 0.0
+        sum = sum + (a[row + x] as f64)
+        a[row + x] = 0.0 as f32
         let mut c: f64 = sum
         if c < 0.0 {
             c = -c
+        }
+        # The buffer holds single precision, so a full pixel can come out a hair short of whole.
+        let near: f64 = floor(c + 0.5)
+        if c - near < 0.000004 and near - c < 0.000004 {
+            c = near
         }
         if rule == FILL_EVENODD {
             c = c - 2.0 * floor(c * 0.5)
@@ -227,7 +233,7 @@ export function raster_row(r: ptr<Raster>, y: i32, rule: i32, out: ptr<f64>) -> 
     let last: i32 = r.bx1 + 2
     for x in x1 to last {
         if x < r.stride {
-            a[row + x] = 0.0
+            a[row + x] = 0.0 as f32
         }
     }
 }

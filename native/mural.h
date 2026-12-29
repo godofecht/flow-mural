@@ -22,6 +22,8 @@ extern "C" {
 void* mural_create(int32_t width, int32_t height, double scale);
 void mural_destroy(void* m);
 void mural_resize(void* m, int32_t width, int32_t height, double scale);
+/* Gives back spare buffers while the sketch is not drawn. The picture stays. */
+void mural_trim(void* m);
 
 /* Draws the frame at `seconds` and returns the picture. */
 const uint8_t* mural_frame(void* m, double seconds);
