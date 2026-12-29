@@ -83,7 +83,15 @@ export struct Canvas {
     idle_scratch: i32,
     idle_prev: i32,
     idle_layer: i32,
-    idle_mask: i32
+    idle_mask: i32,
+    # The box of pixels drawn since a layer began: ix0 and iy0 inside, ix1 and iy1 one past. Every
+    # function that writes pixels adds to it, with `ink_add` or `ink_all`.
+    ix0: i32,
+    iy0: i32,
+    ix1: i32,
+    iy1: i32,
+    ink_stack: ptr<i32>,
+    layer_dirty: bool
 }
 
 function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
@@ -149,7 +157,13 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         idle_scratch: 0,
         idle_prev: 0,
         idle_layer: 0,
-        idle_mask: 0
+        idle_mask: 0,
+        ix0: 0,
+        iy0: 0,
+        ix1: pw,
+        iy1: ph,
+        ink_stack: calloc(32, 4) as ptr<i32>,
+        layer_dirty: false
     }
 }
 
@@ -176,8 +190,43 @@ export function canvas_free(c: ptr<Canvas>) -> void {
     free(c.grads as ptr<void>)
     free(c.grad_stops as ptr<void>)
     free(c.grad_luts as ptr<void>)
+    free(c.ink_stack as ptr<void>)
     if c.mask != null {
         free(c.mask as ptr<void>)
+    }
+}
+
+# Says that every pixel may have been written. Effects that work on the whole picture call this.
+export function ink_all(c: ptr<Canvas>) -> void {
+    c.ix0 = 0
+    c.iy0 = 0
+    c.ix1 = c.s.w
+    c.iy1 = c.s.h
+}
+
+# Says that pixels from x0, y0 up to but not with x1, y1 were written.
+export function ink_add(c: ptr<Canvas>, x0: i32, y0: i32, x1: i32, y1: i32) -> void {
+    if x1 <= x0 or y1 <= y0 {
+        return
+    }
+    if c.ix1 <= c.ix0 or c.iy1 <= c.iy0 {
+        c.ix0 = x0
+        c.iy0 = y0
+        c.ix1 = x1
+        c.iy1 = y1
+        return
+    }
+    if x0 < c.ix0 {
+        c.ix0 = x0
+    }
+    if y0 < c.iy0 {
+        c.iy0 = y0
+    }
+    if x1 > c.ix1 {
+        c.ix1 = x1
+    }
+    if y1 > c.iy1 {
+        c.iy1 = y1
     }
 }
 
@@ -260,6 +309,7 @@ export function begin_frame(c: ptr<Canvas>) -> void {
     if c.layer_depth > 0 {
         c.s.px = c.layer_base
         c.layer_depth = 0
+        c.layer_dirty = true
     }
     canvas_age(c)
     path_clear(&c.path)
@@ -268,11 +318,13 @@ export function begin_frame(c: ptr<Canvas>) -> void {
 # Fills the whole picture with one colour, whatever the transform and the clip.
 export function background(c: ptr<Canvas>, color: i32) -> void {
     surface_clear(&c.s, color, 1.0)
+    ink_all(c)
 }
 
 # Makes the whole picture transparent.
 export function erase_all(c: ptr<Canvas>) -> void {
     surface_clear(&c.s, 0, 0.0)
+    ink_all(c)
 }
 
 # The pixel at x, y of the picture as 0xAARRGGBB. x and y count pixels of the picture.

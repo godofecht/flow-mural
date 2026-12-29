@@ -170,6 +170,7 @@ silicon laptop, across runs:
 | A gradient and 20 lines of text | 8 to 14 |
 | Rings and bloom | 10 to 14 |
 | Rings and blur | 12 to 17 |
+| Two large cards with drop shadows | 9 to 12 |
 
 ## Memory
 
@@ -180,13 +181,14 @@ with two pixels a point, which is 2560 by 1600 pixels.
 | --- | --- |
 | Drawing shapes | 33 |
 | With a clip | 36 |
-| With a layer that casts a shadow | 70 |
-| With blur, bloom and feedback as well | 87 |
+| With a layer over most of the canvas that casts a shadow | 60 |
+| With blur, bloom and feedback as well | 79 |
 | 90 frames after the last layer, clip or effect | 33 |
 | After `sketch_free` | 1 |
 
 A sketch always holds its picture and one buffer of the same size that turns outlines into
-coverage. Layers, clips and effects take a spare buffer each on first use. A spare buffer that
+coverage. Layers, clips and effects take a spare buffer each on first use. A layer costs time
+and memory for the box of pixels drawn in it, so a small shape in a layer is cheap. A spare buffer that
 no frame has used for 90 frames goes back to the system, and `canvas_trim` gives them all back at
 once. A host calls `mural_trim` for a sketch it has stopped drawing.
 

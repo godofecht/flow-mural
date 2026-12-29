@@ -2,7 +2,7 @@
 # Puts outlines on the picture: adds a path to the raster under the current transform, then
 # paints the covered pixels through the clip with the current blend.
 
-import .canvas { Canvas }
+import .canvas { Canvas, ink_add }
 import .mat { Mat, mat_x, mat_y, mat_zoom }
 import .raster { raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
 import .paint { Paint, paint_span, PAINT_SOLID, PAINT_IMAGE }
@@ -33,6 +33,15 @@ export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
     if c.st.cx1 < xb {
         xb = c.st.cx1
     }
+    let mut ya: i32 = y0
+    if c.st.cy0 > ya {
+        ya = c.st.cy0
+    }
+    let mut yb: i32 = y1
+    if c.st.cy1 < yb {
+        yb = c.st.cy1
+    }
+    ink_add(c, xa, ya, xb, yb)
     let sw: i32 = c.s.w
     # One colour with the normal blend takes the short way, with the same result.
     let plain: bool = c.st.blend == BLEND_NORMAL and (p.kind == PAINT_SOLID or p.grad == null) and p.kind != PAINT_IMAGE

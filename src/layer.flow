@@ -9,21 +9,25 @@
 #
 # With plain opacity the overlap of the two shapes would show darker. As a layer they fade as
 # one. An effect such as `blur` between begin and end changes the sheet alone. Layers nest three
-# deep. A layer covers the whole canvas and does not follow the clip when it is put down.
+# deep. A layer does not follow the clip when it is put down. It costs time and memory for the
+# box of pixels that was drawn in it, so a small shape in a layer is cheap on a large canvas.
 
-import .canvas { Canvas }
+import .canvas { Canvas, ink_add }
 import .blend { blend_span, BLEND_NORMAL }
-import .fx { blur }
+import .fx_blur { blur_pixels, shrink, grow }
+import .blend_solid { solid_span }
 import .mem { big_new, big_free }
 
 extern {
-    function calloc(n: i64, size: i64) -> ptr<void>
     function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
     function floor(x: f64) -> f64
 }
 
 # How deep layers nest. A deeper `layer_begin` draws onto the layer it is in.
 export const LAYER_DEPTH: i32 = 3
+
+# The shadow buffer keeps its size in front of its pixels.
+const TMP_HEAD: i64 = 16
 
 function layer_bytes(c: ptr<Canvas>) -> i64 {
     return (c.s.w as i64) * (c.s.h as i64) * 4
@@ -39,18 +43,34 @@ export function layer_begin(c: ptr<Canvas>) -> void {
     c.idle_layer = 0
     if c.layer_mem == null {
         c.layer_mem = big_new(bytes * (LAYER_DEPTH as i64))
+        c.layer_dirty = false
+    }
+    if c.layer_dirty {
+        # A frame ended inside a layer and left ink on a sheet.
+        memset(c.layer_mem as ptr<void>, 0, bytes * (LAYER_DEPTH as i64))
+        c.layer_dirty = false
     }
     if c.layer_depth == 0 {
         c.layer_base = c.s.px
     }
-    let sheet: ptr<u8> = &c.layer_mem[(c.layer_depth as i64) * bytes]
-    memset(sheet as ptr<void>, 0, bytes)
-    c.s.px = sheet
+    # The box of what the layer below has drawn waits here.
+    let keep: ptr<i32> = &c.ink_stack[c.layer_depth * 4]
+    keep[0] = c.ix0
+    keep[1] = c.iy0
+    keep[2] = c.ix1
+    keep[3] = c.iy1
+    c.ix0 = 0
+    c.iy0 = 0
+    c.ix1 = 0
+    c.iy1 = 0
+    # A sheet is clear here: it starts zeroed, and each end wipes what its layer drew.
+    c.s.px = &c.layer_mem[(c.layer_depth as i64) * bytes]
     c.layer_depth = c.layer_depth + 1
 }
 
-# Leaves the layer and gives its sheet, or null when no layer of its own was open.
-function layer_pop(c: ptr<Canvas>) -> ptr<u8> {
+# Leaves the layer. Gives its sheet, or null when no layer of its own was open, and writes the box
+# of what was drawn on it to `box` as x0, y0, x1, y1.
+function layer_pop(c: ptr<Canvas>, box: ptr<i32>) -> ptr<u8> {
     if c.layer_depth <= 0 {
         return null
     }
@@ -59,52 +79,188 @@ function layer_pop(c: ptr<Canvas>) -> ptr<u8> {
         return null
     }
     let sheet: ptr<u8> = c.s.px
+    box[0] = c.ix0
+    box[1] = c.iy0
+    box[2] = c.ix1
+    box[3] = c.iy1
+    if box[0] < 0 {
+        box[0] = 0
+    }
+    if box[1] < 0 {
+        box[1] = 0
+    }
+    if box[2] > c.s.w {
+        box[2] = c.s.w
+    }
+    if box[3] > c.s.h {
+        box[3] = c.s.h
+    }
     c.layer_depth = c.layer_depth - 1
     if c.layer_depth == 0 {
         c.s.px = c.layer_base
     } else {
         c.s.px = &c.layer_mem[((c.layer_depth - 1) as i64) * layer_bytes(c)]
     }
+    let keep: ptr<i32> = &c.ink_stack[c.layer_depth * 4]
+    c.ix0 = keep[0]
+    c.iy0 = keep[1]
+    c.ix1 = keep[2]
+    c.iy1 = keep[3]
     return sheet
 }
 
-# Puts a sheet of the size of the canvas onto the picture.
-function put_sheet(c: ptr<Canvas>, sheet: ptr<u8>, alpha: f64, mode: i32) -> void {
-    let w: i32 = c.s.w
+# Wipes the box of a sheet, so the sheet is clear for the next layer.
+function wipe(c: ptr<Canvas>, sheet: ptr<u8>, box: ptr<i32>) -> void {
+    let n: i32 = box[2] - box[0]
+    if n <= 0 {
+        return
+    }
+    for y in box[1] to box[3] {
+        memset(&sheet[(y * c.s.w + box[0]) * 4] as ptr<void>, 0, (n * 4) as i64)
+    }
+}
+
+# A row at full opacity with the normal blend. An opaque pixel is copied and an empty one is left.
+# The rest go through `blend_span`, one at a time, so the bytes are the same as without this.
+function put_whole(c: ptr<Canvas>, row: ptr<u8>, dst: ptr<u8>, n: i32) -> void {
     let inv: f64 = 1.0 / 255.0
-    for y in 0 to c.s.h {
-        let src: ptr<u8> = &sheet[y * w * 4]
-        # Only the part of the row that holds something is blended.
-        let mut x0: i32 = 0
-        while x0 < w and (src[x0 * 4 + 3] as i32) == 0 {
-            x0 = x0 + 1
+    for i in 0 to n {
+        let o: i32 = i * 4
+        let a: i32 = row[o + 3] as i32
+        if a == 255 {
+            dst[o] = row[o]
+            dst[o + 1] = row[o + 1]
+            dst[o + 2] = row[o + 2]
+            dst[o + 3] = 255
+        } elif a != 0 {
+            c.row[0] = (row[o] as f64) * inv
+            c.row[1] = (row[o + 1] as f64) * inv
+            c.row[2] = (row[o + 2] as f64) * inv
+            c.row[3] = (row[o + 3] as f64) * inv
+            c.cov[0] = 1.0
+            blend_span(&dst[o], c.row, c.cov, 1, 1.0, BLEND_NORMAL, null)
         }
-        if x0 == w {
+    }
+}
+
+# Blends a picture onto the canvas. `src` has `stride` pixels a row and its first pixel lies at
+# ox, oy of the canvas. Only the rows y0 to y1 and the columns x0 to x1 of the canvas are written.
+function put(c: ptr<Canvas>, src: ptr<u8>, stride: i32, ox: i32, oy: i32, x0: i32, y0: i32, x1: i32, y1: i32, alpha: f64, mode: i32) -> void {
+    let mut xa: i32 = x0
+    let mut xb: i32 = x1
+    let mut ya: i32 = y0
+    let mut yb: i32 = y1
+    if xa < 0 {
+        xa = 0
+    }
+    if ya < 0 {
+        ya = 0
+    }
+    if xb > c.s.w {
+        xb = c.s.w
+    }
+    if yb > c.s.h {
+        yb = c.s.h
+    }
+    if xb <= xa or yb <= ya {
+        return
+    }
+    ink_add(c, xa, ya, xb, yb)
+    let inv: f64 = 1.0 / 255.0
+    let whole: bool = mode == BLEND_NORMAL and alpha >= 0.999
+    for y in ya to yb {
+        let row: ptr<u8> = &src[((y - oy) * stride - ox) * 4]
+        # Only the part of the row that holds something is blended.
+        let mut a: i32 = xa
+        while a < xb and (row[a * 4 + 3] as i32) == 0 {
+            a = a + 1
+        }
+        if a == xb {
             continue
         }
-        let mut x1: i32 = w
-        while x1 > x0 and (src[(x1 - 1) * 4 + 3] as i32) == 0 {
-            x1 = x1 - 1
+        let mut b: i32 = xb
+        while b > a and (row[(b - 1) * 4 + 3] as i32) == 0 {
+            b = b - 1
         }
-        let n: i32 = x1 - x0
+        let n: i32 = b - a
+        if whole {
+            put_whole(c, &row[a * 4], &c.s.px[(y * c.s.w + a) * 4], n)
+            continue
+        }
         for i in 0 to n {
-            let o: i32 = (x0 + i) * 4
-            c.row[i * 4] = (src[o] as f64) * inv
-            c.row[i * 4 + 1] = (src[o + 1] as f64) * inv
-            c.row[i * 4 + 2] = (src[o + 2] as f64) * inv
-            c.row[i * 4 + 3] = (src[o + 3] as f64) * inv
+            let o: i32 = (a + i) * 4
+            c.row[i * 4] = (row[o] as f64) * inv
+            c.row[i * 4 + 1] = (row[o + 1] as f64) * inv
+            c.row[i * 4 + 2] = (row[o + 2] as f64) * inv
+            c.row[i * 4 + 3] = (row[o + 3] as f64) * inv
             c.cov[i] = 1.0
         }
-        blend_span(&c.s.px[(y * w + x0) * 4], c.row, c.cov, n, alpha, mode, null)
+        blend_span(&c.s.px[(y * c.s.w + a) * 4], c.row, c.cov, n, alpha, mode, null)
+    }
+}
+
+# Paints one colour through the alpha of a picture that lies at ox, oy of the canvas.
+function put_cover(c: ptr<Canvas>, src: ptr<u8>, sw: i32, ox: i32, oy: i32, sh: i32, color: i32, alpha: f64) -> void {
+    let mut xa: i32 = ox
+    let mut xb: i32 = ox + sw
+    let mut ya: i32 = oy
+    let mut yb: i32 = oy + sh
+    if xa < 0 {
+        xa = 0
+    }
+    if ya < 0 {
+        ya = 0
+    }
+    if xb > c.s.w {
+        xb = c.s.w
+    }
+    if yb > c.s.h {
+        yb = c.s.h
+    }
+    if xb <= xa or yb <= ya {
+        return
+    }
+    ink_add(c, xa, ya, xb, yb)
+    let inv: f64 = 1.0 / 255.0
+    let r: f64 = (((color >> 16) & 255) as f64) * inv
+    let g: f64 = (((color >> 8) & 255) as f64) * inv
+    let b: f64 = ((color & 255) as f64) * inv
+    for y in ya to yb {
+        let row: ptr<u8> = &src[((y - oy) * sw - ox) * 4]
+        let mut a: i32 = xa
+        while a < xb and (row[a * 4 + 3] as i32) == 0 {
+            a = a + 1
+        }
+        if a == xb {
+            continue
+        }
+        let mut e: i32 = xb
+        while e > a and (row[(e - 1) * 4 + 3] as i32) == 0 {
+            e = e - 1
+        }
+        for i in 0 to (e - a) {
+            let v: i32 = row[(a + i) * 4 + 3] as i32
+            if v == 255 {
+                c.cov[i] = 1.0
+            } else {
+                c.cov[i] = (v as f64) * inv
+            }
+        }
+        solid_span(&c.s.px[(y * c.s.w + a) * 4], r, g, b, 1.0, c.cov, e - a, alpha, null)
     }
 }
 
 # Ends the layer and puts it down with an opacity from 0 to 1 and a blend mode.
 export function layer_end_with(c: ptr<Canvas>, alpha: f64, mode: i32) -> void {
-    let sheet: ptr<u8> = layer_pop(c)
-    if sheet != null and alpha > 0.0 {
-        put_sheet(c, sheet, alpha, mode)
+    let mut box: array<i32, 4> = [0, 0, 0, 0]
+    let sheet: ptr<u8> = layer_pop(c, &box[0])
+    if sheet == null {
+        return
     }
+    if alpha > 0.0 {
+        put(c, sheet, c.s.w, 0, 0, box[0], box[1], box[2], box[3], alpha, mode)
+    }
+    wipe(c, sheet, &box[0])
 }
 
 # Ends the layer and puts it down as it is.
@@ -112,53 +268,80 @@ export function layer_end(c: ptr<Canvas>) -> void {
     layer_end_with(c, 1.0, BLEND_NORMAL)
 }
 
+# A buffer for the shadow of at least `bytes` bytes. It grows and is kept for the next shadow.
+function shadow_room(c: ptr<Canvas>, bytes: i64) -> ptr<u8> {
+    if c.layer_tmp != null {
+        let have: ptr<i64> = c.layer_tmp as ptr<i64>
+        if have[0] < bytes {
+            c.layer_tmp = big_free(c.layer_tmp)
+        }
+    }
+    if c.layer_tmp == null {
+        c.layer_tmp = big_new(bytes + TMP_HEAD)
+        let size: ptr<i64> = c.layer_tmp as ptr<i64>
+        size[0] = bytes
+    }
+    return &c.layer_tmp[TMP_HEAD]
+}
+
 # Ends the layer and puts it down with a shadow behind it. dx and dy move the shadow, `radius`
 # is how far it spreads, all in points. `strength` is its opacity from 0 to 1.
 export function layer_end_shadow(c: ptr<Canvas>, dx: f64, dy: f64, radius: f64, color: i32, strength: f64) -> void {
-    let sheet: ptr<u8> = layer_pop(c)
+    let mut box: array<i32, 4> = [0, 0, 0, 0]
+    let sheet: ptr<u8> = layer_pop(c, &box[0])
     if sheet == null {
         return
     }
-    let w: i32 = c.s.w
-    let h: i32 = c.s.h
-    let bytes: i64 = layer_bytes(c)
-    if c.layer_tmp == null {
-        c.layer_tmp = big_new(bytes)
+    let bw: i32 = box[2] - box[0]
+    let bh: i32 = box[3] - box[1]
+    if bw <= 0 or bh <= 0 {
+        return
     }
-    let shade: ptr<u8> = c.layer_tmp
-    memset(shade as ptr<void>, 0, bytes)
+    c.idle_layer = 0
     let ox: i32 = floor(dx * c.scale + 0.5) as i32
     let oy: i32 = floor(dy * c.scale + 0.5) as i32
-    let r: i32 = (color >> 16) & 255
-    let g: i32 = (color >> 8) & 255
-    let b: i32 = color & 255
-    # The shadow has the shape of what the sheet covers, moved by the offset.
-    for y in 0 to h {
-        let sy: i32 = y - oy
-        if sy < 0 or sy >= h {
-            continue
-        }
-        for x in 0 to w {
-            let sx: i32 = x - ox
-            if sx < 0 or sx >= w {
-                continue
-            }
-            let a: i32 = sheet[(sy * w + sx) * 4 + 3] as i32
-            if a != 0 {
-                let o: i32 = (y * w + x) * 4
-                shade[o] = ((r * a + 127) / 255) as u8
-                shade[o + 1] = ((g * a + 127) / 255) as u8
-                shade[o + 2] = ((b * a + 127) / 255) as u8
-                shade[o + 3] = a as u8
-            }
+    let sigma: f64 = radius * c.scale * 0.5
+    # Three box passes reach three times their radius.
+    let mut pad: i32 = 0
+    if sigma >= 0.5 {
+        pad = 3 * (sigma as i32) + 3
+    }
+    # The shadow lives in a picture of its own, as large as the box and its soft edge.
+    let rw: i32 = bw + 2 * pad
+    let rh: i32 = bh + 2 * pad
+    let area: i64 = (rw as i64) * (rh as i64) * 4
+    let shade: ptr<u8> = shadow_room(c, area * 2)
+    memset(shade as ptr<void>, 0, area)
+    let w: i32 = c.s.w
+    for y in 0 to bh {
+        let from: ptr<u8> = &sheet[((box[1] + y) * w + box[0]) * 4]
+        let into: ptr<u8> = &shade[((y + pad) * rw + pad) * 4]
+        for x in 0 to bw {
+            # The shadow has one colour, so only how much of each pixel it covers is kept.
+            into[x * 4 + 3] = from[x * 4 + 3]
         }
     }
-    if radius > 0.0 {
-        let below: ptr<u8> = c.s.px
-        c.s.px = shade
-        blur(c, radius)
-        c.s.px = below
+    # A wide blur is done on a smaller copy, as `blur` does.
+    let mut f: i32 = 1
+    if sigma >= 12.0 {
+        f = 4
+    } elif sigma >= 4.0 {
+        f = 2
     }
-    put_sheet(c, shade, strength, BLEND_NORMAL)
-    put_sheet(c, sheet, 1.0, BLEND_NORMAL)
+    let spare: ptr<u8> = &shade[area]
+    if sigma >= 0.5 {
+        if f == 1 or rw / f < 2 or rh / f < 2 {
+            blur_pixels(shade, spare, rw, rh, sigma)
+        } else {
+            let small: i64 = ((rw / f) as i64) * ((rh / f) as i64) * 4
+            shrink(shade, spare, rw, rh, f)
+            blur_pixels(spare, &spare[small], rw / f, rh / f, sigma / (f as f64))
+            grow(shade, spare, rw, rh, rw / f, rh / f, f, 0)
+        }
+    }
+    let sx: i32 = box[0] + ox - pad
+    let sy: i32 = box[1] + oy - pad
+    put_cover(c, shade, rw, sx, sy, rh, color, strength)
+    put(c, sheet, w, 0, 0, box[0], box[1], box[2], box[3], 1.0, BLEND_NORMAL)
+    wipe(c, sheet, &box[0])
 }
