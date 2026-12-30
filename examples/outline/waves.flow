@@ -1,0 +1,102 @@
+# Turns the outline into tables of sound. An outline with corners holds overtones without end, and
+# those above half the sample rate would come back as wrong notes. So there is a table for each
+# octave, and each holds only the overtones that fit.
+
+import mural.sound { fft }
+import .shape { Shape, outline }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function sin(x: f64) -> f64
+}
+
+# Samples in one turn of a table. A power of two.
+export const TABLE: i32 = 2048
+# Tables for 256 overtones, 128, and so on down to 1.
+export const LEVELS: i32 = 9
+const MOST: i32 = 256
+
+export struct Waves {
+    # Left and right in turn, TABLE pairs for each level. The sketch writes these.
+    pairs: ptr<f32>,
+    # The outline as it is drawn: TABLE points.
+    xy: ptr<f64>,
+    re: ptr<f64>,
+    im: ptr<f64>,
+    zre: ptr<f64>,
+    zim: ptr<f64>
+}
+
+function numbers(n: i32) -> ptr<f64> {
+    return calloc(n as i64, 8) as ptr<f64>
+}
+
+export function waves_new() -> Waves {
+    return Waves {
+        pairs: calloc((TABLE * LEVELS * 2) as i64, 4) as ptr<f32>,
+        xy: numbers(TABLE * 2),
+        re: numbers(TABLE),
+        im: numbers(TABLE),
+        zre: numbers(TABLE),
+        zim: numbers(TABLE)
+    }
+}
+
+export function waves_free(w: ptr<Waves>) -> void {
+    free(w.pairs as ptr<void>)
+    free(w.xy as ptr<void>)
+    free(w.re as ptr<void>)
+    free(w.im as ptr<void>)
+    free(w.zre as ptr<void>)
+    free(w.zim as ptr<void>)
+}
+
+# The table for a pitch: the fullest one whose overtones all stay under 20 kHz.
+export function level_for(hz: f64) -> i32 {
+    let mut l: i32 = 0
+    let mut top: i32 = MOST
+    while l < LEVELS - 1 and hz * (top as f64) > 20000.0 {
+        l = l + 1
+        top = top / 2
+    }
+    return l
+}
+
+# Makes the tables from the shape as it is at `time`.
+export function waves_make(w: ptr<Waves>, h: ptr<Shape>, time: f64) -> void {
+    for i in 0 to TABLE {
+        outline(h, (i as f64) / (TABLE as f64), time, &w.xy[i * 2])
+        w.zre[i] = w.xy[i * 2]
+        w.zim[i] = w.xy[i * 2 + 1]
+    }
+    fft(w.zre, w.zim, TABLE)
+    let mut top: i32 = MOST
+    for l in 0 to LEVELS {
+        # The way back is the same transform with the two parts swapped.
+        for k in 0 to TABLE {
+            let mut n: i32 = k
+            if n > TABLE / 2 {
+                n = TABLE - n
+            }
+            if n == 0 or n > top {
+                # The middle of the shape makes no sound.
+                w.re[k] = 0.0
+                w.im[k] = 0.0
+            } else {
+                # Easing the top overtones out keeps corners from ringing.
+                let x: f64 = 3.141592653589793 * (n as f64) / ((top + 1) as f64)
+                let g: f64 = sin(x) / x / (TABLE as f64)
+                w.re[k] = w.zim[k] * g
+                w.im[k] = w.zre[k] * g
+            }
+        }
+        fft(w.re, w.im, TABLE)
+        let into: ptr<f32> = &w.pairs[l * TABLE * 2]
+        for i in 0 to TABLE {
+            into[i * 2] = w.im[i] as f32
+            into[i * 2 + 1] = w.re[i] as f32
+        }
+        top = top / 2
+    }
+}

@@ -50,6 +50,11 @@ bin/mural record examples/rings.flow --frames 60 --out frames
 It needs the `flow` command on the PATH. `bin/mural init my_sketches` starts a project in a new
 folder: a `flow.toml` that names the library, and a first sketch.
 
+`examples/outline/` is an instrument. Its shape is its sound: the left ear hears how far the outline
+is to the right and the right ear how far down, once around for each cycle of the note. A circle is
+a pure tone. `flow gfx examples/outline/main.flow` plays it, and `bin/mural watch` lets you edit the
+shape in `shape.flow` while a note is held.
+
 `examples/` holds ten sketches. `controls.flow`, `mixer.flow` and `synth.flow` show every control, `effects.flow`
 the post effects, `listen.flow` draws the sound a host sends, and `live.flow` draws the microphone
 and a MIDI keyboard.
@@ -115,6 +120,7 @@ puts it on a layer. Each named value of the sketch is an input that variables an
 | `fx`, `fx_color` | Blur, bloom, feedback, color split, pixelate, grade, vignette, grain, posterize, invert, CRT |
 | `sound` | A waveform, a spectrum and a loudness from raw samples, and a beat clock |
 | `mic` | The system's input device as the sound of a sketch |
+| `play` | Sound out: a function that fills blocks of samples on a thread of its own |
 | `midi` | Notes, controllers and pitch bend from every MIDI source |
 | `widgets`, `controls` | Knob, slider, toggle, button, XY pad, checkbox, choice, tabs, stepper, fader, number box, progress bar, themes |
 | `input` | A text field and a dropdown menu. In a window the field types what the keyboard layout in use gives. Dead keys and input methods are not read |
@@ -150,13 +156,13 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | Headless render, frame capture | Done |
 | Live reload | `mural watch`. An edit to a sketch shows in under a second while it runs |
 | Plugin embedding | A C library, and a YUI component with a model |
-| Audio data, spectrum, beat clock | Done from samples that a host sends and from the microphone. Playback is missing |
+| Audio data, spectrum, beat clock | Done from samples that a host sends and from the microphone. Playback runs a Flow function on a sound thread (`play`) |
 | MIDI, Ableton Link, video, camera, gamepad, motion | MIDI input is done on macOS through CoreMIDI. The rest is missing |
 | Offscreen 3D, Gaussian splats | Missing |
 | Node graph editor, waveform editor | Missing |
 | WebView, dialogs, popup menus | A dropdown menu. The rest is missing |
 | Web export, screensaver | Missing |
-| GPU canvas | Shapes, gradients, pictures, clips and all blend modes are drawn with Metal in a window on Apple silicon. Layer contents, shape clips, combined shapes and effects are worked out on the CPU. Elsewhere all drawing is on the CPU |
+| GPU canvas | Shapes, gradients, pictures, clips and all blend modes are drawn with Metal in a window on Apple silicon. Effects run there too. Layer contents, shape clips and combined shapes are worked out on the CPU. Elsewhere all drawing is on the CPU |
 
 Where it differs from mgfx by design:
 
@@ -189,11 +195,11 @@ at 3024 by 1836 pixels:
 | --- | --- |
 | GPU | 8.3, the pace of a 120 Hz display |
 | CPU (`MURAL_CANVAS=cpu`) | 93 |
-| GPU, with bloom and a vignette | 45 |
+| GPU, with bloom and a vignette | 8.3 |
 | CPU, with bloom and a vignette | 136 |
 
-An effect reads the picture back to the CPU and sends it again. The two canvases agree to within
-one step of a color channel on the nine examples that were compared. A recording and a sketch
+The two canvases agree to within one step of a color channel on the nine examples that were
+compared, and `tests/gpu_fx.flow` holds each effect against its CPU version. A recording and a sketch
 inside a host draw on the CPU. `MURAL_CANVAS=gpu` draws a recording on the GPU too.
 
 `flow gfx bench/present.flow` shows 240 frames as fast as it can, also in 8.3 ms a frame. With `FLOW_GFX_PRESENT=cpu`, the CoreGraphics copy, it takes 14 ms or more,
@@ -222,7 +228,7 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              139 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory and the GPU against the CPU
+flow test              151 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline`
 flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it

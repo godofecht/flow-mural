@@ -22,6 +22,7 @@ extern {
     function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
     function mural_gpu_open(w: i32, h: i32) -> ptr<void>
     function mural_gpu_close(g: ptr<void>) -> void
+    function mural_gpu_trim(g: ptr<void>) -> void
     function mural_gpu_clear(g: ptr<void>, red: f64, green: f64, blue: f64, alpha: f64) -> void
     function mural_gpu_sync(g: ptr<void>, px: ptr<u8>, write: i32) -> void
 }
@@ -305,6 +306,9 @@ export function canvas_trim(c: ptr<Canvas>) -> void {
     c.layer_tmp = big_free(c.layer_tmp)
     c.mask_stack = big_free(c.mask_stack)
     c.mask_depth = 0
+    if c.gpu != null {
+        mural_gpu_trim(c.gpu)
+    }
 }
 
 # Counts a frame for each kind of spare buffer and gives back the kinds that have gone unused.
@@ -314,6 +318,9 @@ function canvas_age(c: ptr<Canvas>) -> void {
     c.idle_layer = c.idle_layer + 1
     c.idle_mask = c.idle_mask + 1
     if c.idle_scratch == TRIM_FRAMES {
+        if c.gpu != null {
+            mural_gpu_trim(c.gpu)
+        }
         c.scratch_a = big_free(c.scratch_a)
         c.scratch_b = big_free(c.scratch_b)
     }

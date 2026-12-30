@@ -1,0 +1,67 @@
+# The shape that is seen and heard. `radius` is the part to play with: run `mural watch
+# examples/outline/main.flow`, hold a note and edit it.
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function floor(x: f64) -> f64
+}
+
+export const TURN: f64 = 6.283185307179586
+# Points around the shape at which a drag and a voice change it.
+export const PULLS: i32 = 256
+
+export struct Shape {
+    points: f64,
+    spike: f64,
+    wobble: f64,
+    # How far the shape is wound up, from the pitch wheel.
+    twist: f64,
+    # Radius added by dragging, and by a voice.
+    pull: ptr<f64>,
+    voice: ptr<f64>,
+    voice_amount: f64
+}
+
+# A wave of straight lines from -1 to 1, once for each whole x.
+function zigzag(x: f64) -> f64 {
+    let f: f64 = x - floor(x)
+    if f < 0.5 {
+        return 1.0 - 4.0 * f
+    }
+    return 4.0 * f - 3.0
+}
+
+# A list of PULLS numbers read at t, from 0 to 1 around the shape, with smooth steps.
+function around(list: ptr<f64>, t: f64) -> f64 {
+    let x: f64 = t * (PULLS as f64)
+    let i: i32 = floor(x) as i32
+    let f: f64 = x - (i as f64)
+    let a: f64 = list[i & (PULLS - 1)]
+    return a + (list[(i + 1) & (PULLS - 1)] - a) * f
+}
+
+# How far the outline is from the middle at t, which goes from 0 to 1 once around. 1 all the way
+# is a circle, and a circle is a pure tone.
+export function radius(h: ptr<Shape>, t: f64, time: f64) -> f64 {
+    let n: f64 = floor(h.points)
+    let part: f64 = h.points - n
+    let star: f64 = zigzag(t * n) * (1.0 - part) + zigzag(t * (n + 1.0)) * part
+    let mut r: f64 = 1.0 + 0.55 * h.spike * star
+    r = r + 0.22 * h.wobble * sin(TURN * 3.0 * t + time * 2.1) * sin(TURN * 2.0 * t - time * 1.3)
+    return r + around(h.pull, t) + h.voice_amount * around(h.voice, t)
+}
+
+# The point of the outline at t. The left ear hears x and the right ear hears y.
+export function outline(h: ptr<Shape>, t: f64, time: f64, out: ptr<f64>) -> void {
+    let mut r: f64 = radius(h, t, time)
+    if r < 0.08 {
+        r = 0.08
+    }
+    if r > 1.8 {
+        r = 1.8
+    }
+    let a: f64 = TURN * t + h.twist * r
+    out[0] = r * cos(a)
+    out[1] = r * sin(a)
+}

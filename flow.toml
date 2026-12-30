@@ -7,6 +7,7 @@ entry = "src/canvas.flow"
 
 [paths]
 mural = "src"
+outline = "examples/outline"
 
 [test]
 paths = ["tests"]
@@ -14,5 +15,5 @@ paths = ["tests"]
 timeout = 120
 
 [native]
-sources = ["native/mural_native.c", "native/mural_gpu.m", "native/mural_shaders.c"]
+sources = ["native/mural_native.c", "native/mural_gpu.m", "native/mural_shaders.c", "native/mural_gpu_fx.m", "native/mural_fx_shaders.c", "native/mural_thread.c"]
 frameworks = ["CoreMIDI", "Carbon", "CoreFoundation", "Foundation", "Metal", "QuartzCore"]

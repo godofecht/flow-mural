@@ -1,0 +1,225 @@
+# The instrument in examples/outline, without a device: what it plays for a shape, worked out from
+# the samples.
+import mural.sound { fft }
+import outline.shape { Shape }
+import outline.waves { Waves, waves_new, waves_make }
+import outline.synth { Synth, Voice, synth_new, synth_note, synth_render, VOICES, REST }
+import outline.voice { one_cycle, LISTEN }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function printf(fmt: string, ...) -> i32
+    function sin(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+}
+
+const SIZE: i32 = 32768
+
+function round_shape() -> Shape {
+    return Shape { points: 5.0, spike: 0.0, wobble: 0.0, twist: 0.0, pull: calloc(256, 8) as ptr<f64>, voice: calloc(256, 8) as ptr<f64>, voice_amount: 0.0 }
+}
+
+# Plays notes of a shape and gives the power of the left ear at each of SIZE / 2 frequencies, with
+# the first 12000 samples left out.
+function spectrum_of(h: ptr<Shape>, notes: ptr<i32>, n: i32) -> ptr<f64> {
+    let mut w: Waves = waves_new()
+    waves_make(&w, h, 0.0)
+    let s: ptr<Synth> = synth_new(w.pairs)
+    s.sustain = 1.0
+    for i in 0 to n {
+        synth_note(s, notes[i], 1.0)
+    }
+    let buf: ptr<f32> = calloc(256, 4) as ptr<f32>
+    let re: ptr<f64> = calloc(SIZE as i64, 8) as ptr<f64>
+    let im: ptr<f64> = calloc(SIZE as i64, 8) as ptr<f64>
+    let mut at: i32 = -12032
+    while at < SIZE {
+        synth_render(s, buf, 128)
+        for i in 0 to 128 {
+            if at + i >= 0 and at + i < SIZE {
+                let v: f64 = sin(3.141592653589793 * ((at + i) as f64) / (SIZE as f64))
+                # A window with low sides, so a loud tone does not hide a weak one.
+                re[at + i] = (buf[i * 2] as f64) * v * v * v * v
+            }
+        }
+        at = at + 128
+    }
+    fft(re, im, SIZE)
+    for i in 0 to (SIZE / 2) {
+        re[i] = re[i] * re[i] + im[i] * im[i]
+    }
+    return re
+}
+
+function near(power: ptr<f64>, hz: f64) -> f64 {
+    let k: i32 = (hz / 48000.0 * (SIZE as f64) + 0.5) as i32
+    let mut sum: f64 = 0.0
+    for i in (k - 6) to (k + 7) {
+        if i > 0 and i < SIZE / 2 {
+            sum = sum + power[i]
+        }
+    }
+    return sum
+}
+
+function total(power: ptr<f64>) -> f64 {
+    let mut sum: f64 = 0.0
+    for i in 1 to (SIZE / 2) {
+        sum = sum + power[i]
+    }
+    return sum
+}
+
+test "a circle is a pure tone at the pitch of the note" {
+    let mut h: Shape = round_shape()
+    let mut notes: array<i32, 1> = [69]
+    let p: ptr<f64> = spectrum_of(&h, &notes[0], 1)
+    let rest: f64 = 1.0 - near(p, 440.0) / total(p)
+    if rest > 0.00001 {
+        printf("share of the power outside 440 Hz: %.8f\n", rest)
+    }
+    expect rest < 0.00001
+}
+
+test "a star has overtones, and none that do not belong" {
+    let mut h: Shape = round_shape()
+    h.spike = 1.0
+    let mut notes: array<i32, 1> = [93]
+    let hz: f64 = 1760.0
+    let p: ptr<f64> = spectrum_of(&h, &notes[0], 1)
+    let mut own: f64 = 0.0
+    let mut above: f64 = 0.0
+    for k in 1 to 13 {
+        own = own + near(p, hz * (k as f64))
+        if k > 1 {
+            above = above + near(p, hz * (k as f64))
+        }
+    }
+    let all: f64 = total(p)
+    if above / all < 0.01 or 1.0 - own / all > 0.0001 {
+        printf("overtones %.5f, strays %.8f\n", above / all, 1.0 - own / all)
+    }
+    expect above / all > 0.01
+    expect 1.0 - own / all < 0.0001
+}
+
+test "a chord holds each of its notes" {
+    let mut h: Shape = round_shape()
+    let mut notes: array<i32, 3> = [57, 61, 64]
+    let p: ptr<f64> = spectrum_of(&h, &notes[0], 3)
+    let all: f64 = total(p)
+    expect near(p, 220.0) / all > 0.25
+    expect near(p, 277.18) / all > 0.25
+    expect near(p, 329.63) / all > 0.25
+}
+
+test "a note starts and ends without a click, and a change of shape makes none" {
+    let mut h: Shape = round_shape()
+    let mut w: Waves = waves_new()
+    waves_make(&w, &h, 0.0)
+    let s: ptr<Synth> = synth_new(w.pairs)
+    let buf: ptr<f32> = calloc(256, 4) as ptr<f32>
+    let mut last: f64 = 0.0
+    let mut jump: f64 = 0.0
+    let mut loud: f64 = 0.0
+    for b in 0 to 900 {
+        if b == 5 {
+            synth_note(s, 48, 1.0)
+        }
+        if b == 200 {
+            h.points = 3.0
+            h.wobble = 1.0
+            waves_make(&w, &h, 0.7)
+        }
+        if b == 400 {
+            synth_note(s, 48, 0.0)
+        }
+        synth_render(s, buf, 128)
+        for i in 0 to 128 {
+            let x: f64 = buf[i * 2] as f64
+            let mut d: f64 = x - last
+            if d < 0.0 {
+                d = -d
+            }
+            if d > jump {
+                jump = d
+            }
+            if x > loud {
+                loud = x
+            }
+            last = x
+        }
+    }
+    if jump > 0.02 {
+        printf("largest step %.4f\n", jump)
+    }
+    expect loud > 0.1
+    expect jump < 0.02
+    # The voice came to rest.
+    expect s.voices[0].stage == REST
+    expect last == 0.0
+}
+
+test "more notes than voices take the quietest and stay in range" {
+    let mut h: Shape = round_shape()
+    h.spike = 1.0
+    let mut w: Waves = waves_new()
+    waves_make(&w, &h, 0.0)
+    let s: ptr<Synth> = synth_new(w.pairs)
+    let buf: ptr<f32> = calloc(256, 4) as ptr<f32>
+    for n in 40 to 70 {
+        synth_note(s, n, 1.0)
+    }
+    let mut most: f64 = 0.0
+    for b in 0 to 300 {
+        synth_render(s, buf, 128)
+        for i in 0 to 256 {
+            let x: f64 = buf[i] as f64
+            if x > most {
+                most = x
+            }
+            if -x > most {
+                most = -x
+            }
+        }
+    }
+    expect most > 0.5
+    expect most <= 1.0
+    for n in 40 to 70 {
+        synth_note(s, n, 0.0)
+    }
+    for b in 0 to 1200 {
+        synth_render(s, buf, 128)
+    }
+    for i in 0 to VOICES {
+        expect s.voices[i].stage == REST
+    }
+}
+
+test "one cycle of a voice is found, and noise is left alone" {
+    let x: ptr<f32> = calloc(LISTEN as i64, 4) as ptr<f32>
+    let out: ptr<f64> = calloc(256, 8) as ptr<f64>
+    for i in 0 to LISTEN {
+        let t: f64 = 6.283185307179586 * 196.0 * (i as f64) / 48000.0 + 0.9
+        x[i] = (0.2 * sin(t) + 0.12 * sin(2.0 * t) + 0.05 * sin(3.0 * t)) as f32
+    }
+    let hz: f64 = one_cycle(x, 48000.0, out)
+    expect hz > 195.5 and hz < 196.5
+    let mut off: f64 = 0.0
+    let mut top: f64 = 0.0
+    for i in 0 to 256 {
+        if out[i] > top {
+            top = out[i]
+        }
+    }
+    expect top > 0.95
+    # The ends meet.
+    off = out[255] - out[0]
+    expect off < 0.15 and off > -0.15
+    let mut seed: u32 = 7
+    for i in 0 to LISTEN {
+        seed = seed * 1664525 + 1013904223
+        x[i] = ((((seed >> 16) & 1023) as f64) / 1023.0 - 0.5) as f32
+    }
+    expect one_cycle(x, 48000.0, out) == 0.0
+}

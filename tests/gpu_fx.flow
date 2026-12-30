@@ -1,0 +1,118 @@
+# Each effect on a CPU canvas and on a GPU canvas, compared pixel by pixel. Without an Apple GPU
+# there is nothing to compare with and the tests end at once.
+import mural.canvas { Canvas, canvas_new, canvas_free, canvas_gpu, canvas_picture, canvas_edit, background, fill, fill_a, no_stroke, begin_frame }
+import mural.shapes { circle, rect }
+import mural.surface { Surface }
+import mural.fx { blur, bloom, feedback, chromatic, pixelate }
+import mural.fx_color { grade, vignette, grain, posterize, invert, crt }
+
+extern {
+    function printf(fmt: string, ...) -> i32
+    function mural_gpu_effects() -> i32
+}
+
+function scene(c: ptr<Canvas>) -> void {
+    c.background(0x182030)
+    c.no_stroke()
+    c.fill(0xffc860)
+    c.circle(55.0, 50.0, 30.0)
+    c.fill_a(0x50a0ff, 0.7)
+    c.rect(70.0, 30.0, 70.0, 60.0)
+    c.fill(0xffffff)
+    c.circle(120.0, 90.0, 12.0)
+}
+
+# Pixels where any channel is off by more than `step`, for one effect after the scene.
+function differ(apply: (ptr<Canvas>) -> void, step: i32) -> i32 {
+    let mut g: Canvas = canvas_new(161, 121, 2.0)
+    if not canvas_gpu(&g) {
+        canvas_free(&g)
+        return 0
+    }
+    let mut c: Canvas = canvas_new(161, 121, 2.0)
+    let before: i32 = mural_gpu_effects()
+    scene(&c)
+    apply(&c)
+    scene(&g)
+    apply(&g)
+    let ran: i32 = mural_gpu_effects() - before
+    let p: ptr<Surface> = canvas_picture(&c)
+    let q: ptr<Surface> = canvas_picture(&g)
+    let mut off: i32 = 0
+    let mut most: i32 = 0
+    for i in 0 to (p.w * p.h) {
+        let mut far: bool = false
+        for k in 0 to 4 {
+            let mut d: i32 = (p.px[i * 4 + k] as i32) - (q.px[i * 4 + k] as i32)
+            if d < 0 {
+                d = -d
+            }
+            if d > most {
+                most = d
+            }
+            if d > step {
+                far = true
+            }
+        }
+        if far {
+            off = off + 1
+        }
+    }
+    canvas_free(&c)
+    canvas_free(&g)
+    if ran == 0 {
+        printf("the effect did not run on the GPU\n")
+        return 1000000
+    }
+    if off > 0 {
+        printf("%d pixels differ, by up to %d\n", off, most)
+    }
+    return off
+}
+
+function blur_small(c: ptr<Canvas>) -> void { c.blur(3.0) }
+function blur_half(c: ptr<Canvas>) -> void { c.blur(7.0) }
+function blur_wide(c: ptr<Canvas>) -> void { c.blur(30.0) }
+function glow(c: ptr<Canvas>) -> void { c.bloom(0.5, 0.8, 16.0) }
+function swirl(c: ptr<Canvas>) -> void { c.feedback(1.07, 0.13, 0.9) }
+function split(c: ptr<Canvas>) -> void { c.chromatic(3.0, 0.7) }
+function squares(c: ptr<Canvas>) -> void { c.pixelate(9.0) }
+function graded(c: ptr<Canvas>) -> void { c.grade(0.05, 1.2, 1.4, 1.1, 0.3) }
+function corners(c: ptr<Canvas>) -> void { c.vignette(0.7, 0.3, 0.6) }
+function dust(c: ptr<Canvas>) -> void { c.grain(0.3, 1.5, true) }
+function steps(c: ptr<Canvas>) -> void { c.posterize(5) }
+function negative(c: ptr<Canvas>) -> void { c.invert() }
+function tube(c: ptr<Canvas>) -> void { c.crt(0.4, 0.5, 0.6, 0.5, 0.3, 0.2, 2.0) }
+
+test "blurs of three widths match the CPU" {
+    expect differ(blur_small, 1) == 0
+    expect differ(blur_half, 1) == 0
+    expect differ(blur_wide, 1) == 0
+}
+
+test "bloom matches the CPU" {
+    expect differ(glow, 2) == 0
+}
+
+test "feedback matches the CPU" {
+    # The place a pixel is read from can round to the other side of a step at an edge.
+    expect differ(swirl, 3) <= 40
+}
+
+test "color split and squares match the CPU" {
+    expect differ(split, 1) == 0
+    expect differ(squares, 1) == 0
+}
+
+test "grade, vignette, grain, posterize and invert match the CPU" {
+    expect differ(graded, 4) == 0
+    expect differ(corners, 2) == 0
+    expect differ(dust, 1) == 0
+    # One step of color can move a pixel into the next band.
+    expect differ(steps, 1) <= 700
+    expect differ(negative, 1) == 0
+}
+
+test "the tube monitor matches the CPU" {
+    expect differ(tube, 2) <= 200
+}

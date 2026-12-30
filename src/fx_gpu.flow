@@ -1,0 +1,42 @@
+# @module mural.fx_gpu
+# Runs the effects of mural.fx and mural.fx_color on the GPU canvas, in native/mural_gpu_fx.m.
+
+import .canvas { Canvas, on_gpu, ink_all }
+
+extern {
+    function mural_gpu_effect(g: ptr<void>, kind: i32, p: ptr<f64>, lut: ptr<u8>) -> i32
+}
+
+# In the order native/mural_gpu_fx.m has them.
+export const FX_BLUR: i32 = 0
+export const FX_BLOOM: i32 = 1
+export const FX_FEEDBACK: i32 = 2
+export const FX_CHROMATIC: i32 = 3
+export const FX_PIXELATE: i32 = 4
+export const FX_GRADE: i32 = 5
+export const FX_VIGNETTE: i32 = 6
+export const FX_GRAIN: i32 = 7
+export const FX_POSTERIZE: i32 = 8
+export const FX_INVERT: i32 = 9
+export const FX_CRT: i32 = 10
+
+# Runs an effect with eight numbers. False when the picture is on the CPU: a canvas without a
+# GPU, or the sheet of a layer. The caller then does the work itself.
+export function fx_run(c: ptr<Canvas>, kind: i32, p: ptr<f64>, lut: ptr<u8>) -> bool {
+    if not on_gpu(c) or mural_gpu_effect(c.gpu, kind, p, lut) == 0 {
+        return false
+    }
+    # The spare pictures were used in this frame.
+    c.idle_scratch = 0
+    ink_all(c)
+    return true
+}
+
+# The same for an effect of up to three numbers.
+export function fx_run3(c: ptr<Canvas>, kind: i32, a: f64, b: f64, d: f64) -> bool {
+    let mut p: array<f64, 8> = [0.0; 8]
+    p[0] = a
+    p[1] = b
+    p[2] = d
+    return fx_run(c, kind, &p[0], null)
+}

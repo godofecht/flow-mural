@@ -1,0 +1,125 @@
+# @module mural.play
+# Sound out. A function fills blocks of samples on a thread of its own, so the sound does not wait
+# for the picture and a slow frame leaves no gap.
+#
+#     function render(b: ptr<Block>) -> void { ... }
+#
+#     let p: ptr<Player> = play_open(&s, render, &synth as ptr<void>)
+#
+# `render` writes `b.frames` pairs to `b.out`, left and right in turn, from -1 to 1. `b.state` is
+# what `play_open` was given. It runs beside the sketch, so what the two
+# share has to be fit for that: single numbers that one side writes and the other reads. It should
+# not allocate or print. It has to be a named function. In a recording no device is opened. Call `play_render` to get the samples.
+
+import "stdlib/audio/io.flow"
+import .sketch { Sketch }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function mural_hold(f: (ptr<Block>) -> void, mark: ptr<void>, again: ptr<void>) -> ptr<void>
+    function mural_call(held: ptr<void>, arg: ptr<void>) -> void
+    function mural_thread_start(step: ptr<void>, arg: ptr<void>) -> ptr<void>
+    function mural_thread_stop(loop: ptr<void>) -> void
+}
+
+export const PLAY_RATE: i32 = 48000
+# Samples for each ear in one block.
+export const PLAY_BLOCK: i32 = 128
+# How much sound is kept ready: 16 ms. More is safer on a busy machine, and later under the hand.
+const LEAD: i32 = 768
+
+export struct Block {
+    state: ptr<void>,
+    out: ptr<f32>,
+    frames: i32
+}
+
+export struct Player {
+    dev: AudioDevice,
+    # The two functions, kept by native/mural_thread.c.
+    render: ptr<void>,
+    step: ptr<void>,
+    state: ptr<void>,
+    buf: ptr<f32>,
+    # The free room of the device's queue when it is empty.
+    room: i32,
+    # Blocks made, and times the queue was found empty after the first.
+    blocks: i32,
+    gaps: i32,
+    thread: ptr<void>,
+    # What the thread is given. `frames` is 0 after a step that had nothing to do.
+    own: Block,
+    on: bool
+}
+
+# Fills blocks until enough is ready.
+function play_step(b: ptr<Block>) -> void {
+    let p: ptr<Player> = b.state as ptr<Player>
+    let ready: i32 = p.room - audio_available_write(p.dev)
+    if ready >= LEAD {
+        b.frames = 0
+        return
+    }
+    if ready <= 0 and p.blocks > 8 {
+        p.gaps = p.gaps + 1
+    }
+    play_render(p, p.buf, PLAY_BLOCK)
+    let _n: i32 = audio_write_f32(p.dev, p.buf, PLAY_BLOCK)
+    p.blocks = p.blocks + 1
+    b.frames = PLAY_BLOCK
+}
+
+# Runs the function of the player for `frames` samples of each ear, into out.
+export function play_render(p: ptr<Player>, out: ptr<f32>, frames: i32) -> void {
+    let mut b: Block = Block { state: p.state, out: out, frames: frames }
+    mural_call(p.render, &b as ptr<void>)
+}
+
+# Opens the output device at 48 kHz in stereo and starts it. A sketch with no window, and one that
+# is being recorded, gets a player that is silent.
+export function play_open(s: ptr<Sketch>, render: (ptr<Block>) -> void, state: ptr<void>) -> ptr<Player> {
+    let p: ptr<Player> = calloc(1, sizeof<Player>()) as ptr<Player>
+    p.render = mural_hold(render, p as ptr<void>, p as ptr<void>)
+    p.step = mural_hold(play_step, p as ptr<void>, p as ptr<void>)
+    p.own.state = p as ptr<void>
+    p.state = state
+    p.buf = calloc((PLAY_BLOCK * 2) as i64, 4) as ptr<f32>
+    if not s.live {
+        return p
+    }
+    p.dev = audio_device_open(audio_device_config(PLAY_RATE, 2, 256, false, true))
+    if not audio_device_ok(p.dev) or not p.dev.has_output {
+        return p
+    }
+    p.room = audio_available_write(p.dev)
+    while p.room - audio_available_write(p.dev) < LEAD {
+        play_render(p, p.buf, PLAY_BLOCK)
+        if audio_write_f32(p.dev, p.buf, PLAY_BLOCK) <= 0 {
+            break
+        }
+    }
+    if audio_device_start(p.dev) == AUDIO_OK {
+        p.on = true
+        p.thread = mural_thread_start(p.step, &p.own as ptr<void>)
+    }
+    return p
+}
+
+# Stops the thread and the device and gives the memory back.
+export function play_close(p: ptr<Player>) -> void {
+    if p == null {
+        return
+    }
+    mural_thread_stop(p.thread)
+    if p.on {
+        let _s: i32 = audio_device_stop(p.dev)
+    }
+    if audio_device_ok(p.dev) {
+        audio_device_close(p.dev)
+    }
+    free(p.render)
+    free(p.step)
+    free(p.buf as ptr<void>)
+    free(p as ptr<void>)
+}

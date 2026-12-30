@@ -42,7 +42,8 @@ init)
 run)
     exec flow gfx "$@" ;;
 watch)
-    exec flow jit --hot-reload "$@" ;;
+    # flow jit links the C sound device next to the one in Flow. This leaves the C one alone.
+    exec env FLOW_AUDIO_DEVICE="${FLOW_AUDIO_DEVICE:-miniaudio}" flow jit --hot-reload "$@" ;;
 record)
     exec flow record "$@" ;;
 shot)
@@ -101,8 +102,8 @@ WRAP
     cc -O2 -w -fPIC -c -o "$obj" "$csrc"
     nm -u "$obj" | sed -n 's/.*[ _]\(flow_gfx_[A-Za-z0-9_]*\)$/long \1(void) { return 0; }/p' | sort -u >"$stub"
     case $(uname) in
-        Darwin) cc -O2 -w -dynamiclib -o "$out" "$obj" "$stub" "$here/native/mural_native.c" "$here/native/mural_shaders.c" "$here/native/mural_gpu.m" -framework CoreMIDI -framework Carbon -framework CoreFoundation -framework Foundation -framework Metal -framework QuartzCore ;;
-        *) cc -O2 -w -shared -fPIC -o "$out" "$obj" "$stub" "$here/native/mural_native.c" "$here/native/mural_shaders.c" -x c "$here/native/mural_gpu.m" -lm ;;
+        Darwin) cc -O2 -w -dynamiclib -o "$out" "$obj" "$stub" "$here/native/mural_native.c" "$here/native/mural_shaders.c" "$here/native/mural_fx_shaders.c" "$here/native/mural_thread.c" "$here/native/mural_gpu.m" "$here/native/mural_gpu_fx.m" -framework CoreMIDI -framework Carbon -framework CoreFoundation -framework Foundation -framework Metal -framework QuartzCore ;;
+        *) cc -O2 -w -shared -fPIC -o "$out" "$obj" "$stub" "$here/native/mural_native.c" "$here/native/mural_shaders.c" "$here/native/mural_fx_shaders.c" "$here/native/mural_thread.c" -x c "$here/native/mural_gpu.m" "$here/native/mural_gpu_fx.m" -lm ;;
     esac
     rm -f "$obj" "$stub"
     rm -f "$csrc" ;;

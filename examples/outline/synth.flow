@@ -1,0 +1,237 @@
+# The sound of the shape. Each voice reads the outline round and round, once for each cycle of its
+# note, and turns it slowly, as the picture does.
+#
+# `synth_render` runs on the sound thread. The sketch writes `gate`, `hits` and the settings and
+# reads the voices to draw them. Each is one number with one writer.
+
+import .waves { TABLE, LEVELS, level_for }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function pow(x: f64, y: f64) -> f64
+    function exp(x: f64) -> f64
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function tanh(x: f64) -> f64
+}
+
+export const VOICES: i32 = 10
+const RATE: f64 = 48000.0
+
+export const REST: i32 = 0
+export const ATTACK: i32 = 1
+export const DECAY: i32 = 2
+export const RELEASE: i32 = 3
+
+export struct Voice {
+    stage: i32,
+    note: i32,
+    vel: f64,
+    env: f64,
+    phase: f64,
+    angle: f64,
+    hz: f64
+}
+
+export struct Synth {
+    voices: ptr<Voice>,
+    # How hard each note is held, 0 when it is up, and how often it has been struck.
+    gate: ptr<f64>,
+    hits: ptr<i32>,
+    seen: ptr<i32>,
+    # The tables the sketch makes, and the ones that sound, which follow them.
+    want: ptr<f32>,
+    live: ptr<f32>,
+    primed: bool,
+    # Seconds, and for sustain a level.
+    attack: f64,
+    decay: f64,
+    sustain: f64,
+    release: f64,
+    # In semitones.
+    bend: f64,
+    level: f64,
+    # The loudest sample of late.
+    peak: f64
+}
+
+export function synth_new(want: ptr<f32>) -> ptr<Synth> {
+    let s: ptr<Synth> = calloc(1, sizeof<Synth>()) as ptr<Synth>
+    s.voices = calloc(VOICES as i64, sizeof<Voice>()) as ptr<Voice>
+    s.gate = calloc(128, 8) as ptr<f64>
+    s.hits = calloc(128, 4) as ptr<i32>
+    s.seen = calloc(128, 4) as ptr<i32>
+    s.want = want
+    s.live = calloc((TABLE * LEVELS * 2) as i64, 4) as ptr<f32>
+    s.attack = 0.01
+    s.decay = 0.3
+    s.sustain = 0.7
+    s.release = 0.4
+    s.level = 0.22
+    return s
+}
+
+export function synth_free(s: ptr<Synth>) -> void {
+    free(s.voices as ptr<void>)
+    free(s.gate as ptr<void>)
+    free(s.hits as ptr<void>)
+    free(s.seen as ptr<void>)
+    free(s.live as ptr<void>)
+    free(s as ptr<void>)
+}
+
+# Strikes a note, or lets it go with a velocity of 0.
+export function synth_note(s: ptr<Synth>, note: i32, vel: f64) -> void {
+    if note < 0 or note > 127 {
+        return
+    }
+    let was: f64 = s.gate[note]
+    s.gate[note] = vel
+    if vel > 0.0 and was == 0.0 {
+        s.hits[note] = s.hits[note] + 1
+    }
+}
+
+# The voice for a new note: the one that has it already, a free one, or the quietest.
+function pick(s: ptr<Synth>, note: i32) -> ptr<Voice> {
+    let mut best: i32 = 0
+    let mut low: f64 = 100.0
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &s.voices[i]
+        if v.stage != REST and v.note == note {
+            return v
+        }
+        let mut worth: f64 = v.env
+        if v.stage == REST {
+            worth = -1.0
+        } elif v.stage != RELEASE {
+            worth = worth + 10.0
+        }
+        if worth < low {
+            low = worth
+            best = i
+        }
+    }
+    return &s.voices[best]
+}
+
+function soft(x: f64) -> f64 {
+    if x > 0.7 {
+        return 0.7 + 0.3 * tanh((x - 0.7) / 0.3)
+    }
+    if x < -0.7 {
+        return -0.7 + 0.3 * tanh((x + 0.7) / 0.3)
+    }
+    return x
+}
+
+# A smooth curve through b and c, at f between them, with a and d on either side.
+function curve(a: f64, b: f64, c: f64, d: f64, f: f64) -> f64 {
+    let m: f64 = 0.5 * (c - a)
+    let n: f64 = 0.5 * (d - b)
+    return (((2.0 * (b - c) + m + n) * f + 3.0 * (c - b) - 2.0 * m - n) * f + m) * f + b
+}
+
+function voice_add(s: ptr<Synth>, v: ptr<Voice>, out: ptr<f32>, frames: i32) -> void {
+    v.hz = 440.0 * pow(2.0, ((v.note - 69) as f64 + s.bend) / 12.0)
+    let step: f64 = v.hz / RATE * (TABLE as f64)
+    let t: ptr<f32> = &s.live[level_for(v.hz) * TABLE * 2]
+    let up: f64 = 1.0 / (RATE * (s.attack + 0.001))
+    let fall: f64 = 1.0 - exp(-3.0 / (RATE * (s.decay + 0.002)))
+    let away: f64 = 1.0 - exp(-4.0 / (RATE * (s.release + 0.004)))
+    let ca: f64 = cos(v.angle)
+    let sa: f64 = sin(v.angle)
+    let amp: f64 = v.vel * s.level
+    let mask: i32 = TABLE - 1
+    for i in 0 to frames {
+        if v.stage == ATTACK {
+            v.env = v.env + up
+            if v.env >= 1.0 {
+                v.env = 1.0
+                v.stage = DECAY
+            }
+        } elif v.stage == DECAY {
+            v.env = v.env + (s.sustain - v.env) * fall
+        } else {
+            v.env = v.env - v.env * away
+        }
+        let k: i32 = v.phase as i32
+        let f: f64 = v.phase - (k as f64)
+        let a: i32 = ((k - 1) & mask) * 2
+        let b: i32 = (k & mask) * 2
+        let c: i32 = ((k + 1) & mask) * 2
+        let d: i32 = ((k + 2) & mask) * 2
+        let x: f64 = curve(t[a] as f64, t[b] as f64, t[c] as f64, t[d] as f64, f)
+        let y: f64 = curve(t[a + 1] as f64, t[b + 1] as f64, t[c + 1] as f64, t[d + 1] as f64, f)
+        let g: f64 = v.env * amp
+        out[i * 2] = ((out[i * 2] as f64) + (x * ca - y * sa) * g) as f32
+        out[i * 2 + 1] = ((out[i * 2 + 1] as f64) + (x * sa + y * ca) * g) as f32
+        v.phase = v.phase + step
+        if v.phase >= (TABLE as f64) {
+            v.phase = v.phase - (TABLE as f64)
+        }
+    }
+    # Neighbours turn opposite ways.
+    let mut turn: f64 = 0.45
+    if (v.note & 1) == 1 {
+        turn = -0.6
+    }
+    v.angle = v.angle + turn * (frames as f64) / RATE
+    if v.stage == RELEASE and v.env < 0.0002 {
+        v.stage = REST
+        v.env = 0.0
+    }
+}
+
+# Fills `frames` pairs of samples.
+export function synth_render(s: ptr<Synth>, out: ptr<f32>, frames: i32) -> void {
+    for i in 0 to (frames * 2) {
+        out[i] = 0.0 as f32
+    }
+    # The tables glide to the shape, so a change of shape makes no click.
+    let follow: f32 = if s.primed { 0.12 as f32 } else { 1.0 as f32 }
+    s.primed = true
+    for i in 0 to (TABLE * LEVELS * 2) {
+        s.live[i] = s.live[i] + (s.want[i] - s.live[i]) * follow
+    }
+    for n in 0 to 128 {
+        if s.hits[n] != s.seen[n] {
+            s.seen[n] = s.hits[n]
+            let v: ptr<Voice> = pick(s, n)
+            if v.stage == REST {
+                v.phase = 0.0
+                v.angle = 0.0
+                v.env = 0.0
+            }
+            v.note = n
+            v.vel = s.gate[n]
+            if v.vel <= 0.0 {
+                # Struck and let go between two blocks.
+                v.vel = 0.5
+            }
+            v.stage = ATTACK
+        }
+    }
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &s.voices[i]
+        if v.stage == REST {
+            continue
+        }
+        if s.gate[v.note] <= 0.0 {
+            v.stage = RELEASE
+        }
+        voice_add(s, v, out, frames)
+    }
+    let mut top: f64 = s.peak * 0.97
+    for i in 0 to (frames * 2) {
+        let x: f64 = soft(out[i] as f64)
+        out[i] = x as f32
+        if x > top {
+            top = x
+        } elif -x > top {
+            top = -x
+        }
+    }
+    s.peak = top
+}

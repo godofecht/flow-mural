@@ -36,6 +36,7 @@ typedef struct {
     int32_t w, h, aw, ah, side;
     uint8_t* px;
     id<MTLTexture> picture, atlas;
+    id<MTLTexture> spare[3]; /* for effects: one of the full size, two smaller */
     id<MTLCommandBuffer> commands;
     Slot slot[SLOTS];
     int32_t now;
@@ -95,6 +96,7 @@ static bool set_up(void) {
 static id<MTLTexture> texture(MTLPixelFormat format, int32_t w, int32_t h, MTLStorageMode mode) {
     MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
     d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    if (format == MTLPixelFormatRGBA8Unorm) d.usage |= MTLTextureUsageShaderWrite; /* effects */
     d.storageMode = mode;
     return [device newTextureWithDescriptor:d];
 }
@@ -103,6 +105,15 @@ static void forget_batch(Gpu* g) {
     g->ns = g->ne = 0;
     g->shelf_x = g->shelf_y = g->shelf_h = 0;
     g->batch++;
+}
+
+/* Gives the spare pictures back. A frame in flight keeps its own hold on them. */
+void mural_gpu_trim(void* handle) {
+    Gpu* g = handle;
+    for (int i = 0; i < 3; i++) {
+        [g->spare[i] release];
+        g->spare[i] = nil;
+    }
 }
 
 void mural_gpu_close(void* handle) {
@@ -115,6 +126,7 @@ void mural_gpu_close(void* handle) {
         [g->slot[i].sent release];
         [g->slot[i].buffer release];
     }
+    mural_gpu_trim(g);
     [g->picture release];
     [g->atlas release];
     free(g->shapes);
@@ -385,6 +397,34 @@ float* mural_gpu_cover(void* handle, const double* p, const uint8_t* tex, int32_
     }
 }
 
+/* For the effects in mural_gpu_fx.m. */
+id<MTLDevice> mural_gpu_device(void) { return device; }
+id<MTLTexture> mural_gpu_picture(void* handle) { return ((Gpu*)handle)->picture; }
+
+/* A spare picture, kept until it is asked for in another size. */
+id<MTLTexture> mural_gpu_spare(void* handle, int32_t which, int32_t w, int32_t h) {
+    Gpu* g = handle;
+    id<MTLTexture> t = g->spare[which];
+    if (!t || (int32_t)t.width != w || (int32_t)t.height != h) {
+        [t release];
+        t = g->spare[which] = texture(MTLPixelFormatRGBA8Unorm, w, h, MTLStorageModePrivate);
+    }
+    return t;
+}
+
+/* Encodes what was drawn so far and gives the commands an effect goes on in. */
+id<MTLCommandBuffer> mural_gpu_effect_begin(void* handle) {
+    Gpu* g = handle;
+    if (g->side == SIDE_CPU) {
+        [g->picture replaceRegion:MTLRegionMake2D(0, 0, g->w, g->h) mipmapLevel:0 withBytes:g->px bytesPerRow:(NSUInteger)g->w * 4];
+    }
+    g->side = SIDE_GPU;
+    room(g, 0);
+    encode(g);
+    if (!g->commands) g->commands = [[queue commandBuffer] retain];
+    return g->commands;
+}
+
 /* Fills the picture with one premultiplied colour. What waited to be drawn is under it. */
 void mural_gpu_clear(void* handle, double r, double green, double b, double a) {
     Gpu* g = handle;
@@ -471,6 +511,7 @@ int32_t mural_gpu_drawn(void) { return drawn_shapes; }
 
 void* mural_gpu_open(int32_t w, int32_t h) { (void)w; (void)h; return NULL; }
 void mural_gpu_close(void* g) { (void)g; }
+void mural_gpu_trim(void* g) { (void)g; }
 int32_t mural_gpu_shape(void* g, const float* e, int32_t n, const double* p, const uint8_t* tex, int32_t stride,
                         const double* table, const uint8_t* mask) {
     (void)g; (void)e; (void)n; (void)p; (void)tex; (void)stride; (void)table; (void)mask;

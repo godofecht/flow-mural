@@ -1,0 +1,97 @@
+# Finds one cycle of a sung or played note, so that the shape can take its form.
+
+import .shape { PULLS }
+
+extern {
+    function sqrt(x: f64) -> f64
+    function floor(x: f64) -> f64
+}
+
+# The number of samples a cycle is looked for in.
+export const LISTEN: i32 = 2048
+
+# Looks for a steady note from 70 to 700 Hz in LISTEN samples. Writes one cycle of it to `out`,
+# PULLS numbers that swing up to 1 with the ends joined, and returns its pitch. Returns 0 when the
+# sound is too quiet or has no pitch, and leaves `out` as it was.
+export function one_cycle(x: ptr<f32>, rate: f64, out: ptr<f64>) -> f64 {
+    let short: i32 = (rate / 700.0) as i32
+    let long: i32 = (rate / 70.0) as i32
+    let n: i32 = LISTEN - long - 2
+    let mut power: f64 = 0.0
+    for i in 0 to n {
+        power = power + (x[i] as f64) * (x[i] as f64)
+    }
+    if power / (n as f64) < 0.00002 {
+        return 0.0
+    }
+    # How well the sound fits itself, moved by each length of cycle. The first length that fits
+    # almost as well as the best is the cycle. Later ones are two or three cycles.
+    let mut fits: array<f64, 720> = [0.0; 720]
+    let mut best: f64 = 0.0
+    for lag in short to (long + 1) {
+        let mut sum: f64 = 0.0
+        let mut other: f64 = 0.0
+        for i in 0 to n {
+            let b: f64 = x[i + lag] as f64
+            sum = sum + (x[i] as f64) * b
+            other = other + b * b
+        }
+        let fit: f64 = sum / sqrt(power * other + 0.000000001)
+        fits[lag] = fit
+        if fit > best {
+            best = fit
+        }
+    }
+    if best < 0.75 {
+        return 0.0
+    }
+    let mut lag: i32 = short + 1
+    while lag < long and not (fits[lag] > best * 0.93 and fits[lag] >= fits[lag - 1] and fits[lag] >= fits[lag + 1]) {
+        lag = lag + 1
+    }
+    # The top between two samples.
+    let bend: f64 = fits[lag - 1] - 2.0 * fits[lag] + fits[lag + 1]
+    let mut cycle: f64 = lag as f64
+    if bend < -0.0000001 {
+        cycle = cycle + 0.5 * (fits[lag - 1] - fits[lag + 1]) / bend
+    }
+    # Start where the sound rises through zero, so the shape stands still while a note is held.
+    let mut from: i32 = 0
+    let mut steep: f64 = 0.0
+    for i in 0 to lag {
+        let d: f64 = (x[i + 1] as f64) - (x[i] as f64)
+        if (x[i] as f64) <= 0.0 and (x[i + 1] as f64) > 0.0 and d > steep {
+            steep = d
+            from = i
+        }
+    }
+    let mut top: f64 = 0.000001
+    let mut mean: f64 = 0.0
+    let first: f64 = x[from] as f64
+    let end_at: f64 = (from as f64) + cycle
+    let e: i32 = floor(end_at) as i32
+    let last: f64 = (x[e] as f64) + ((x[e + 1] as f64) - (x[e] as f64)) * (end_at - (e as f64))
+    let mut line: array<f64, 256> = [0.0; 256]
+    for i in 0 to PULLS {
+        let t: f64 = (i as f64) / (PULLS as f64)
+        let p: f64 = (from as f64) + t * cycle
+        let k: i32 = floor(p) as i32
+        let v: f64 = (x[k] as f64) + ((x[k + 1] as f64) - (x[k] as f64)) * (p - (k as f64))
+        # What the end is off from the start is spread over the cycle.
+        line[i] = v - (last - first) * t
+        mean = mean + line[i] / (PULLS as f64)
+    }
+    for i in 0 to PULLS {
+        let mut v: f64 = line[i] - mean
+        if v < 0.0 {
+            v = -v
+        }
+        if v > top {
+            top = v
+        }
+    }
+    for i in 0 to PULLS {
+        out[i] = (line[i] - mean) / top
+    }
+    return rate / cycle
+}
