@@ -1,0 +1,297 @@
+# What Outline looks like: the shapes that sound, the shape at rest, the panel and the keys. The app
+# and the plugin both draw it. Nothing here is shared between two instruments in one program.
+
+import mural.sketch { Sketch }
+import mural.canvas { Canvas, background, fill, fill_a, fill_with, no_fill, no_stroke, stroke_a, stroke_width, line_join, blend_mode }
+import mural.stroke { JOIN_ROUND }
+import mural.shapes { begin_path, move_to, line_to, close_path, end_path, rect, circle }
+import mural.gradients { radial }
+import mural.paint { stop }
+import mural.blend { BLEND_ADD, BLEND_NORMAL }
+import mural.base { hsl }
+import mural.text { text, text_size }
+import mural.widgets { theme, knob, toggle, button }
+import mural.music { keyboard, envelope, note_is_black }
+import mural.fx { bloom }
+import mural.fx_color { vignette }
+import .shape { Shape, radius, PULLS, TURN }
+import .waves { Waves, TABLE }
+import .synth { Synth, Voice, VOICES, REST }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function exp(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function atan2(y: f64, x: f64) -> f64
+}
+
+# The size it is laid out for.
+export const FACE_W: i32 = 1120
+export const FACE_H: i32 = 720
+# The panel at the bottom has a fixed height. The stage above it takes the rest of the window.
+const PANEL: f64 = 220.0
+const FIRST: i32 = 36
+const KEYS: i32 = 61
+# Points in a drawn outline, and the outlines each voice leaves behind it.
+const DRAWN: i32 = 256
+const TRAIL: i32 = 7
+const TRAIL_STEP: f64 = 0.045
+
+# What the panel sets, next to the shape. All from 0 to 1, and `twist` from -1 to 1.
+export struct Settings {
+    twist: f64,
+    volume: f64,
+    attack: f64,
+    decay: f64,
+    sustain: f64,
+    release: f64,
+    listening: bool
+}
+
+export function settings_new() -> Settings {
+    return Settings { twist: 0.0, volume: 0.7, attack: 0.08, decay: 0.4, sustain: 0.65, release: 0.45, listening: false }
+}
+
+export function attack_time(x: f64) -> f64 {
+    return 0.002 + x * x * 2.0
+}
+
+export function decay_time(x: f64) -> f64 {
+    return 0.01 + x * x * 3.0
+}
+
+export function release_time(x: f64) -> f64 {
+    return 0.01 + x * x * 4.0
+}
+
+# Gives the synth its times and its level.
+export function settle(y: ptr<Synth>, set: ptr<Settings>) -> void {
+    y.attack = attack_time(set.attack)
+    y.decay = decay_time(set.decay)
+    y.sustain = set.sustain
+    y.release = release_time(set.release)
+    y.level = 0.45 * set.volume * set.volume
+}
+
+struct Pose {
+    x: f64,
+    y: f64,
+    size: f64,
+    angle: f64,
+    light: f64
+}
+
+export struct Face {
+    trails: ptr<Pose>,
+    trail_at: i32,
+    trail_time: f64,
+    busy: f64
+}
+
+export function face_new() -> Face {
+    theme(0x60e0c0, 0xe8ebf2, 0x2a2f3b, 0x171a22)
+    return Face { trails: calloc((VOICES * TRAIL) as i64, sizeof<Pose>()) as ptr<Pose>, trail_at: 0, trail_time: 0.0, busy: 0.0 }
+}
+
+export function face_free(f: ptr<Face>) -> void {
+    free(f.trails as ptr<void>)
+}
+
+function note_color(note: i32, light: f64) -> i32 {
+    return hsl((((note * 7) % 12) as f64) / 12.0, 0.85, light)
+}
+
+# Adds the outline to the path, at x, y with a size and a turn.
+function trace(c: ptr<Canvas>, w: ptr<Waves>, p: ptr<Pose>) -> void {
+    let ca: f64 = cos(p.angle) * p.size
+    let sa: f64 = sin(p.angle) * p.size
+    let skip: i32 = TABLE / DRAWN
+    c.begin_path()
+    for i in 0 to DRAWN {
+        let x: f64 = w.xy[i * skip * 2]
+        let y: f64 = w.xy[i * skip * 2 + 1]
+        let px: f64 = p.x + x * ca - y * sa
+        let py: f64 = p.y + x * sa + y * ca
+        if i == 0 {
+            c.move_to(px, py)
+        } else {
+            c.line_to(px, py)
+        }
+    }
+    c.close_path()
+    c.end_path()
+}
+
+# How large things are drawn, so a big window has a big shape.
+function unit(s: ptr<Sketch>) -> f64 {
+    return (s.height - PANEL) / 500.0
+}
+
+function pose_of(s: ptr<Sketch>, v: ptr<Voice>) -> Pose {
+    let place: f64 = ((v.note - FIRST) as f64) / ((KEYS - 1) as f64)
+    let mut x: f64 = 120.0 + place * (s.width - 240.0)
+    if x < 90.0 {
+        x = 90.0
+    }
+    if x > s.width - 90.0 {
+        x = s.width - 90.0
+    }
+    let drift: f64 = sin(v.angle * 1.7 + (v.note as f64)) * 26.0
+    return Pose { x: x, y: (s.height - PANEL) * 0.5 + drift * unit(s), size: unit(s) * (40.0 + 90.0 * v.vel) * (0.35 + 0.65 * v.env), angle: v.angle, light: v.env }
+}
+
+function draw_voices(s: ptr<Sketch>, f: ptr<Face>, y: ptr<Synth>, w: ptr<Waves>) -> void {
+    let c: ptr<Canvas> = &s.c
+    let keep: bool = s.time - f.trail_time >= TRAIL_STEP or s.time < f.trail_time
+    if keep {
+        f.trail_time = s.time
+        f.trail_at = (f.trail_at + 1) % TRAIL
+    }
+    c.blend_mode(BLEND_ADD)
+    c.line_join(JOIN_ROUND)
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &y.voices[i]
+        let mut now: Pose = pose_of(s, v)
+        if v.stage == REST {
+            now.light = 0.0
+        }
+        # What it leaves behind spreads and fades.
+        c.no_fill()
+        for k in 1 to TRAIL {
+            let old: ptr<Pose> = &f.trails[i * TRAIL + ((f.trail_at + TRAIL - k) % TRAIL)]
+            let light: f64 = old.light * (1.0 - (k as f64) / (TRAIL as f64)) * 0.4
+            if light > 0.01 {
+                let mut p: Pose = old[0]
+                p.size = p.size * (1.0 + 0.09 * (k as f64))
+                c.stroke_a(note_color(v.note, 0.55), light)
+                c.stroke_width(1.5)
+                trace(c, w, &p)
+            }
+        }
+        if keep {
+            f.trails[i * TRAIL + f.trail_at] = now
+        }
+        if now.light < 0.01 {
+            continue
+        }
+        c.stroke_a(note_color(v.note, 0.72), 0.25 + 0.75 * now.light)
+        c.stroke_width(3.0)
+        c.fill_with(c.radial(now.x, now.y, 0.0, now.size * 1.5).stop(0.0, note_color(v.note, 0.5), 0.05).stop(1.0, note_color(v.note, 0.5), 0.55 * now.light))
+        trace(c, w, &now)
+    }
+    c.blend_mode(BLEND_NORMAL)
+}
+
+# The outline at rest in the middle, which can be dragged. Returns whether it is being bent.
+function draw_rest(s: ptr<Sketch>, h: ptr<Shape>, w: ptr<Waves>, busy: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    let size: f64 = 120.0 * unit(s)
+    let stage: f64 = s.height - PANEL
+    let dx: f64 = (s.mouse_x - s.width * 0.5) / size
+    let dy: f64 = (s.mouse_y - stage * 0.5) / size
+    let far: f64 = sqrt(dx * dx + dy * dy)
+    let near: bool = far > 0.15 and far < 1.9 and s.mouse_y < stage
+    if near and s.mouse_down {
+        let turn: f64 = atan2(dy, dx) / TURN + 1.0
+        let at: i32 = (turn * (PULLS as f64) + 0.5) as i32
+        let off: f64 = far - radius(h, (at & (PULLS - 1)) as f64 / (PULLS as f64), s.time)
+        for k in -28 to 29 {
+            let f: f64 = exp(-((k * k) as f64) / 120.0)
+            let i: i32 = (at + k) & (PULLS - 1)
+            h.pull[i] = h.pull[i] + off * f * 0.35
+        }
+    }
+    let mut p: Pose = Pose { x: s.width * 0.5, y: stage * 0.5, size: size, angle: 0.0, light: 1.0 }
+    c.no_fill()
+    c.line_join(JOIN_ROUND)
+    c.stroke_width(if near { 3.0 } else { 2.0 })
+    c.stroke_a(0xffffff, (if near { 0.8 } else { 0.45 }) * (1.0 - 0.75 * busy))
+    trace(c, w, &p)
+}
+
+# A mark on every key that sounds, in the color of its shape.
+function light_keys(s: ptr<Sketch>, y: ptr<Synth>, x: f64, top: f64, w: f64, h: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    let mut whites: i32 = 0
+    for n in FIRST to (FIRST + KEYS) {
+        if not note_is_black(n) {
+            whites = whites + 1
+        }
+    }
+    let step: f64 = w / (whites as f64)
+    let mut before: i32 = 0
+    c.no_stroke()
+    for n in FIRST to (FIRST + KEYS) {
+        let black: bool = note_is_black(n)
+        if y.gate[n] > 0.0 {
+            c.fill(note_color(n, 0.55))
+            if black {
+                c.circle(x + step * (before as f64), top + h * 0.48, step * 0.2)
+            } else {
+                c.circle(x + step * ((before as f64) + 0.5), top + h * 0.84, step * 0.24)
+            }
+        }
+        if not black {
+            before = before + 1
+        }
+    }
+}
+
+function draw_panel(s: ptr<Sketch>, h: ptr<Shape>, set: ptr<Settings>, y: ptr<Synth>, say: string, more: string) -> i32 {
+    let c: ptr<Canvas> = &s.c
+    let top: f64 = s.height - PANEL
+    c.no_stroke()
+    c.fill(0x0e1016)
+    c.rect(0.0, top, s.width, PANEL)
+    let _a: bool = s.knob("Points", &h.points, 2.0, 9.0, 5.0, 50.0, top + 52.0, 23.0)
+    let _b: bool = s.knob("Spike", &h.spike, 0.0, 1.0, 0.0, 116.0, top + 52.0, 23.0)
+    let _c: bool = s.knob("Wobble", &h.wobble, 0.0, 1.0, 0.0, 182.0, top + 52.0, 23.0)
+    let _t: bool = s.knob("Twist", &set.twist, -1.0, 1.0, 0.0, 248.0, top + 52.0, 23.0)
+    let _v: bool = s.knob("Volume", &set.volume, 0.0, 1.0, 0.7, 314.0, top + 52.0, 23.0)
+    let _d: bool = s.envelope(&set.attack, &set.decay, &set.sustain, &set.release, 366.0, top + 14.0, 230.0, 84.0)
+    let _e: bool = s.toggle("Voice", &set.listening, 620.0, top + 22.0)
+    if s.button("Round", 620.0, top + 62.0, 84.0, 30.0) {
+        for i in 0 to PULLS {
+            h.pull[i] = 0.0
+        }
+        h.voice_amount = 0.0
+        h.spike = 0.0
+        h.wobble = 0.0
+    }
+    c.no_stroke()
+    c.fill(0x8a90a0)
+    c.text_size(13.0)
+    c.text(say, 740.0, top + 38.0)
+    c.text(more, 740.0, top + 58.0)
+    # How loud it is.
+    c.no_stroke()
+    c.fill(0x1c2029)
+    c.rect(740.0, top + 92.0, s.width - 780.0, 4.0)
+    c.fill(0x60e0c0)
+    c.rect(740.0, top + 92.0, (s.width - 780.0) * y.peak, 4.0)
+    let mouse: i32 = s.keyboard(FIRST, KEYS, 16.0, top + 112.0, s.width - 32.0, 96.0)
+    light_keys(s, y, 16.0, top + 112.0, s.width - 32.0, 96.0)
+    return mouse
+}
+
+# Draws a frame. Returns the note under the mouse on the drawn keyboard, or -1. `w.xy` holds the
+# outline as it is now. The knobs, the envelope and a drag of the outline change `h` and `set`.
+export function face_draw(s: ptr<Sketch>, f: ptr<Face>, h: ptr<Shape>, set: ptr<Settings>, y: ptr<Synth>, w: ptr<Waves>, say: string, more: string) -> i32 {
+    let c: ptr<Canvas> = &s.c
+    let mut loudest: f64 = 0.0
+    for i in 0 to VOICES {
+        if y.voices[i].env > loudest {
+            loudest = y.voices[i].env
+        }
+    }
+    f.busy = f.busy + (loudest - f.busy) * 0.1
+    c.background(0x07080c)
+    draw_rest(s, h, w, f.busy)
+    draw_voices(s, f, y, w)
+    c.bloom(0.35, 0.9, 22.0)
+    c.vignette(0.45, 0.45, 0.7)
+    return draw_panel(s, h, set, y, say, more)
+}

@@ -63,40 +63,68 @@ export function level_for(hz: f64) -> i32 {
     return l
 }
 
-# Makes the tables from the shape as it is at `time`.
-export function waves_make(w: ptr<Waves>, h: ptr<Shape>, time: f64) -> void {
+# Traces the outline into w.xy, for the picture.
+export function waves_trace(w: ptr<Waves>, h: ptr<Shape>, time: f64) -> void {
     for i in 0 to TABLE {
+        outline(h, (i as f64) / (TABLE as f64), time, &w.xy[i * 2])
+    }
+}
+
+# The tables are made in STEPS steps, so that a sound thread can do a little in each block.
+const PARTS: i32 = 4
+export const STEPS: i32 = 14
+
+function trace_part(w: ptr<Waves>, h: ptr<Shape>, time: f64, part: i32) -> void {
+    let n: i32 = TABLE / PARTS
+    for i in (part * n) to ((part + 1) * n) {
         outline(h, (i as f64) / (TABLE as f64), time, &w.xy[i * 2])
         w.zre[i] = w.xy[i * 2]
         w.zim[i] = w.xy[i * 2 + 1]
     }
-    fft(w.zre, w.zim, TABLE)
-    let mut top: i32 = MOST
-    for l in 0 to LEVELS {
-        # The way back is the same transform with the two parts swapped.
-        for k in 0 to TABLE {
-            let mut n: i32 = k
-            if n > TABLE / 2 {
-                n = TABLE - n
-            }
-            if n == 0 or n > top {
-                # The middle of the shape makes no sound.
-                w.re[k] = 0.0
-                w.im[k] = 0.0
-            } else {
-                # Easing the top overtones out keeps corners from ringing.
-                let x: f64 = 3.141592653589793 * (n as f64) / ((top + 1) as f64)
-                let g: f64 = sin(x) / x / (TABLE as f64)
-                w.re[k] = w.zim[k] * g
-                w.im[k] = w.zre[k] * g
-            }
+}
+
+function one_level(w: ptr<Waves>, l: i32) -> void {
+    let top: i32 = MOST >> l
+    # The way back is the same transform with the two parts swapped.
+    for k in 0 to TABLE {
+        let mut n: i32 = k
+        if n > TABLE / 2 {
+            n = TABLE - n
         }
-        fft(w.re, w.im, TABLE)
-        let into: ptr<f32> = &w.pairs[l * TABLE * 2]
-        for i in 0 to TABLE {
-            into[i * 2] = w.im[i] as f32
-            into[i * 2 + 1] = w.re[i] as f32
+        if n == 0 or n > top {
+            # The middle of the shape makes no sound.
+            w.re[k] = 0.0
+            w.im[k] = 0.0
+        } else {
+            # Easing the top overtones out keeps corners from ringing.
+            let x: f64 = 3.141592653589793 * (n as f64) / ((top + 1) as f64)
+            let g: f64 = sin(x) / x / (TABLE as f64)
+            w.re[k] = w.zim[k] * g
+            w.im[k] = w.zre[k] * g
         }
-        top = top / 2
+    }
+    fft(w.re, w.im, TABLE)
+    let into: ptr<f32> = &w.pairs[l * TABLE * 2]
+    for i in 0 to TABLE {
+        into[i * 2] = w.im[i] as f32
+        into[i * 2 + 1] = w.re[i] as f32
+    }
+}
+
+# Does step k, from 0 to STEPS - 1. The time has to stay the same from step 0 to the last.
+export function waves_step(w: ptr<Waves>, h: ptr<Shape>, time: f64, k: i32) -> void {
+    if k < PARTS {
+        trace_part(w, h, time, k)
+    } elif k == PARTS {
+        fft(w.zre, w.zim, TABLE)
+    } else {
+        one_level(w, k - PARTS - 1)
+    }
+}
+
+# Makes the tables from the shape as it is at `time`.
+export function waves_make(w: ptr<Waves>, h: ptr<Shape>, time: f64) -> void {
+    for k in 0 to STEPS {
+        waves_step(w, h, time, k)
     }
 }

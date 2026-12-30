@@ -17,7 +17,6 @@ extern {
 }
 
 export const VOICES: i32 = 10
-const RATE: f64 = 48000.0
 
 export const REST: i32 = 0
 export const ATTACK: i32 = 1
@@ -52,6 +51,10 @@ export struct Synth {
     # In semitones.
     bend: f64,
     level: f64,
+    # The level the last block ended on, which the next one moves on from.
+    level_was: f64,
+    # Samples a second.
+    rate: f64,
     # The loudest sample of late.
     peak: f64
 }
@@ -69,6 +72,8 @@ export function synth_new(want: ptr<f32>) -> ptr<Synth> {
     s.sustain = 0.7
     s.release = 0.4
     s.level = 0.22
+    s.level_was = 0.22
+    s.rate = 48000.0
     return s
 }
 
@@ -79,6 +84,21 @@ export function synth_free(s: ptr<Synth>) -> void {
     free(s.seen as ptr<void>)
     free(s.live as ptr<void>)
     free(s as ptr<void>)
+}
+
+# Lets every note go at once and forgets what sounded.
+export function synth_reset(s: ptr<Synth>) -> void {
+    for n in 0 to 128 {
+        s.gate[n] = 0.0
+        s.seen[n] = s.hits[n]
+    }
+    for i in 0 to VOICES {
+        s.voices[i].stage = REST
+        s.voices[i].env = 0.0
+    }
+    s.level_was = s.level
+    s.primed = false
+    s.peak = 0.0
 }
 
 # Strikes a note, or lets it go with a velocity of 0.
@@ -135,14 +155,15 @@ function curve(a: f64, b: f64, c: f64, d: f64, f: f64) -> f64 {
 
 function voice_add(s: ptr<Synth>, v: ptr<Voice>, out: ptr<f32>, frames: i32) -> void {
     v.hz = 440.0 * pow(2.0, ((v.note - 69) as f64 + s.bend) / 12.0)
-    let step: f64 = v.hz / RATE * (TABLE as f64)
+    let step: f64 = v.hz / s.rate * (TABLE as f64)
     let t: ptr<f32> = &s.live[level_for(v.hz) * TABLE * 2]
-    let up: f64 = 1.0 / (RATE * (s.attack + 0.001))
-    let fall: f64 = 1.0 - exp(-3.0 / (RATE * (s.decay + 0.002)))
-    let away: f64 = 1.0 - exp(-4.0 / (RATE * (s.release + 0.004)))
+    let up: f64 = 1.0 / (s.rate * (s.attack + 0.001))
+    let fall: f64 = 1.0 - exp(-3.0 / (s.rate * (s.decay + 0.002)))
+    let away: f64 = 1.0 - exp(-4.0 / (s.rate * (s.release + 0.004)))
     let ca: f64 = cos(v.angle)
     let sa: f64 = sin(v.angle)
-    let amp: f64 = v.vel * s.level
+    let amp: f64 = v.vel * s.level_was
+    let amp_step: f64 = v.vel * (s.level - s.level_was) / (frames as f64)
     let mask: i32 = TABLE - 1
     for i in 0 to frames {
         if v.stage == ATTACK {
@@ -164,7 +185,7 @@ function voice_add(s: ptr<Synth>, v: ptr<Voice>, out: ptr<f32>, frames: i32) -> 
         let d: i32 = ((k + 2) & mask) * 2
         let x: f64 = curve(t[a] as f64, t[b] as f64, t[c] as f64, t[d] as f64, f)
         let y: f64 = curve(t[a + 1] as f64, t[b + 1] as f64, t[c + 1] as f64, t[d + 1] as f64, f)
-        let g: f64 = v.env * amp
+        let g: f64 = v.env * (amp + amp_step * (i as f64))
         out[i * 2] = ((out[i * 2] as f64) + (x * ca - y * sa) * g) as f32
         out[i * 2 + 1] = ((out[i * 2 + 1] as f64) + (x * sa + y * ca) * g) as f32
         v.phase = v.phase + step
@@ -177,7 +198,7 @@ function voice_add(s: ptr<Synth>, v: ptr<Voice>, out: ptr<f32>, frames: i32) -> 
     if (v.note & 1) == 1 {
         turn = -0.6
     }
-    v.angle = v.angle + turn * (frames as f64) / RATE
+    v.angle = v.angle + turn * (frames as f64) / s.rate
     if v.stage == RELEASE and v.env < 0.0002 {
         v.stage = REST
         v.env = 0.0
@@ -190,7 +211,7 @@ export function synth_render(s: ptr<Synth>, out: ptr<f32>, frames: i32) -> void 
         out[i] = 0.0 as f32
     }
     # The tables glide to the shape, so a change of shape makes no click.
-    let follow: f32 = if s.primed { 0.12 as f32 } else { 1.0 as f32 }
+    let follow: f32 = if s.primed { (1.0 - exp(-48.0 * (frames as f64) / s.rate)) as f32 } else { 1.0 as f32 }
     s.primed = true
     for i in 0 to (TABLE * LEVELS * 2) {
         s.live[i] = s.live[i] + (s.want[i] - s.live[i]) * follow
@@ -223,6 +244,7 @@ export function synth_render(s: ptr<Synth>, out: ptr<f32>, frames: i32) -> void 
         }
         voice_add(s, v, out, frames)
     }
+    s.level_was = s.level
     let mut top: f64 = s.peak * 0.97
     for i in 0 to (frames * 2) {
         let x: f64 = soft(out[i] as f64)

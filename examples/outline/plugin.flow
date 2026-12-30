@@ -1,0 +1,549 @@
+# Outline as an audio plugin. `bin/mural plugin examples/outline/plugin.flow` builds it as CLAP, VST3
+# and Audio Unit. native/plug/plug.h says what each function here is for and on which thread it runs.
+#
+# The sound never waits for the picture. It makes its own tables, a step in each block, so it plays
+# the same with the editor open, closed, or in an offline render.
+
+import mural.sketch { Sketch }
+import .shape { Shape, PULLS }
+import .waves { Waves, waves_new, waves_free, waves_make, waves_step, waves_trace, STEPS }
+import .synth { Synth, synth_new, synth_free, synth_reset, synth_note, synth_render }
+import .voice { Search, search_new, search_free, search_begin, search_step, search_end, LISTEN }
+import .face { Face, Settings, face_new, face_free, face_draw, settings_new, settle, attack_time, decay_time, release_time }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function snprintf(out: ptr<u8>, n: i64, fmt: string, ...) -> i32
+    function strtod(text: string, end: ptr<ptr<u8>>) -> f64
+    function exp(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function log10(x: f64) -> f64
+    function pow(x: f64, y: f64) -> f64
+}
+
+const P_POINTS: i32 = 0
+const P_SPIKE: i32 = 1
+const P_WOBBLE: i32 = 2
+const P_TWIST: i32 = 3
+const P_ATTACK: i32 = 4
+const P_DECAY: i32 = 5
+const P_SUSTAIN: i32 = 6
+const P_RELEASE: i32 = 7
+const P_VOLUME: i32 = 8
+const P_VOICE: i32 = 9
+const PARAMS: i32 = 10
+
+# The most samples made at once.
+const CHUNK: i32 = 128
+# Numbers in a saved state: the version, the parameters, how much of the voice there is, and the
+# two lists.
+const STATE: i32 = 524
+const VERSION: f64 = 1.0
+
+struct Outline {
+    value: ptr<f64>,
+    # The sound's own shape. The lists `pull` and `voice` are the editor's too.
+    h: Shape,
+    w: Waves,
+    y: ptr<Synth>,
+    buf: ptr<f32>,
+    rate: f64,
+    time: f64,
+    # The step the tables are at, the samples since the last one, and the time of the whole set.
+    step: i32,
+    since: i32,
+    set_time: f64,
+    bend: f64,
+    # Notes that are down, and whether the pedal holds the ones that were let go.
+    down: ptr<u8>,
+    pedal: bool,
+    # The note under the mouse, written by the editor, and the one that sounds for it.
+    mouse: i32,
+    mouse_was: i32,
+    # The voice on the side input: the last LISTEN samples and the search for a cycle in them.
+    ear: ptr<f32>,
+    ear_at: i32,
+    ear_new: i32,
+    ear_skip: i32,
+    ear_sum: f64,
+    ear_n: i32,
+    search: ptr<Search>,
+    searching: bool,
+    cycle: ptr<f64>,
+    heard: f64,
+    # The editor's own copies.
+    seen: Shape,
+    seen_w: Waves,
+    face: Face,
+    seen_time: f64
+}
+
+# ---- what it is -----------------------------------------------------------------------------------
+
+@flow_api
+function plug_info(what: i32) -> string {
+    let words: array<string, 7> = ["mural.outline.plugin", "Outline", "Mural", "0.1.0", "Outl", "Murl", "An instrument whose shape is its sound"]
+    if what < 0 or what > 6 {
+        return ""
+    }
+    return words[what]
+}
+
+@flow_api
+function plug_param_count() -> i32 {
+    return PARAMS
+}
+
+@flow_api
+function plug_param_name(i: i32) -> string {
+    let names: array<string, 10> = ["Points", "Spike", "Wobble", "Twist", "Attack", "Decay", "Sustain", "Release", "Volume", "Voice"]
+    return names[i]
+}
+
+# The least, the most and the start value, and 1 for a switch.
+@flow_api
+function plug_param_range(i: i32, out: ptr<f64>) -> void {
+    let start: array<f64, 10> = [5.0, 0.25, 0.35, 0.0, 0.08, 0.4, 0.65, 0.45, 0.7, 0.0]
+    out[0] = 0.0
+    out[1] = 1.0
+    out[2] = start[i]
+    out[3] = 0.0
+    if i == P_POINTS {
+        out[0] = 2.0
+        out[1] = 9.0
+    } elif i == P_TWIST {
+        out[0] = -1.0
+    } elif i == P_VOICE {
+        out[3] = 1.0
+    }
+}
+
+function seconds_of(i: i32, x: f64) -> f64 {
+    if i == P_ATTACK {
+        return attack_time(x)
+    }
+    if i == P_DECAY {
+        return decay_time(x)
+    }
+    return release_time(x)
+}
+
+function is_time(i: i32) -> bool {
+    return i == P_ATTACK or i == P_DECAY or i == P_RELEASE
+}
+
+@flow_api
+function plug_param_text(i: i32, x: f64, out: ptr<u8>, size: i32) -> void {
+    let n: i64 = size as i64
+    let mut _n: i32 = 0
+    if i == P_VOICE {
+        _n = snprintf(out, n, "%s", if x >= 0.5 { "On" } else { "Off" })
+    } elif i == P_POINTS {
+        _n = snprintf(out, n, "%.2f", x)
+    } elif i == P_VOLUME {
+        if x < 0.001 {
+            _n = snprintf(out, n, "%s", "-inf dB")
+        } else {
+            # 0 dB is the start value.
+            _n = snprintf(out, n, "%.1f dB", 40.0 * log10(x / 0.7))
+        }
+    } elif is_time(i) {
+        let t: f64 = seconds_of(i, x)
+        if t < 1.0 {
+            _n = snprintf(out, n, "%.1f ms", t * 1000.0)
+        } else {
+            _n = snprintf(out, n, "%.3f s", t)
+        }
+    } else {
+        _n = snprintf(out, n, "%.1f %%", x * 100.0)
+    }
+}
+
+@flow_api
+function plug_param_parse(i: i32, words: string) -> f64 {
+    let bytes: ptr<u8> = words as ptr<u8>
+    if i == P_VOICE and bytes[0] == 79 {
+        # "On" and "Off" part at the second letter.
+        return if bytes[1] == 110 { 1.0 } else { 0.0 }
+    }
+    if i == P_VOLUME and bytes[0] == 45 and bytes[1] == 105 {
+        return 0.0
+    }
+    let mut end: ptr<u8> = null
+    let v: f64 = strtod(words, &end)
+    if i == P_POINTS or i == P_VOICE {
+        return v
+    }
+    if i == P_VOLUME {
+        return 0.7 * pow(10.0, v / 40.0)
+    }
+    if is_time(i) {
+        let mut t: f64 = v
+        while end[0] == 32 {
+            end = &end[1]
+        }
+        if end[0] == 109 {
+            t = v / 1000.0
+        }
+        let least: f64 = seconds_of(i, 0.0)
+        if t <= least {
+            return 0.0
+        }
+        return sqrt((t - least) / (seconds_of(i, 1.0) - least))
+    }
+    return v / 100.0
+}
+
+# ---- its life -------------------------------------------------------------------------------------
+
+@flow_api
+function plug_new() -> ptr<Outline> {
+    let p: ptr<Outline> = calloc(1, sizeof<Outline>()) as ptr<Outline>
+    p.value = calloc(PARAMS as i64, 8) as ptr<f64>
+    let mut range: array<f64, 4> = [0.0; 4]
+    for i in 0 to PARAMS {
+        plug_param_range(i, &range[0])
+        p.value[i] = range[2]
+    }
+    p.h.pull = calloc(PULLS as i64, 8) as ptr<f64>
+    p.h.voice = calloc(PULLS as i64, 8) as ptr<f64>
+    p.w = waves_new()
+    p.y = synth_new(p.w.pairs)
+    p.buf = calloc((CHUNK * 2) as i64, 4) as ptr<f32>
+    p.down = calloc(128, 1) as ptr<u8>
+    p.mouse = -1
+    p.mouse_was = -1
+    p.ear = calloc(LISTEN as i64, 4) as ptr<f32>
+    p.search = search_new()
+    p.cycle = calloc(PULLS as i64, 8) as ptr<f64>
+    p.seen_w = waves_new()
+    p.face = face_new()
+    plug_rate(p, 48000.0)
+    return p
+}
+
+@flow_api
+function plug_free(p: ptr<Outline>) -> void {
+    synth_free(p.y)
+    waves_free(&p.w)
+    waves_free(&p.seen_w)
+    search_free(p.search)
+    face_free(&p.face)
+    free(p.value as ptr<void>)
+    free(p.h.pull as ptr<void>)
+    free(p.h.voice as ptr<void>)
+    free(p.buf as ptr<void>)
+    free(p.down as ptr<void>)
+    free(p.ear as ptr<void>)
+    free(p.cycle as ptr<void>)
+    free(p as ptr<void>)
+}
+
+# The shape and the synth take the parameters as they are now.
+function follow_values(p: ptr<Outline>) -> void {
+    let v: ptr<f64> = p.value
+    p.h.points = v[P_POINTS]
+    p.h.spike = v[P_SPIKE]
+    p.h.wobble = v[P_WOBBLE]
+    p.h.twist = v[P_TWIST] * 2.0 + p.bend * 1.2
+    p.y.bend = p.bend * 2.0
+    let mut set: Settings = settings_of(v)
+    settle(p.y, &set)
+}
+
+function settings_of(v: ptr<f64>) -> Settings {
+    return Settings { twist: v[P_TWIST], volume: v[P_VOLUME], attack: v[P_ATTACK], decay: v[P_DECAY], sustain: v[P_SUSTAIN], release: v[P_RELEASE], listening: v[P_VOICE] >= 0.5 }
+}
+
+# Called while no sound is being made. It starts again from silence.
+@flow_api
+function plug_rate(p: ptr<Outline>, rate: f64) -> void {
+    p.rate = rate
+    p.y.rate = rate
+    p.time = 0.0
+    p.step = 0
+    p.since = 0
+    p.bend = 0.0
+    p.pedal = false
+    p.mouse_was = -1
+    for n in 0 to 128 {
+        p.down[n] = 0
+    }
+    p.ear_skip = (rate / 48000.0 + 0.25) as i32
+    if p.ear_skip < 1 {
+        p.ear_skip = 1
+    }
+    p.ear_at = 0
+    p.ear_new = 0
+    p.ear_n = 0
+    p.ear_sum = 0.0
+    p.searching = false
+    p.heard = 0.0
+    follow_values(p)
+    waves_make(&p.w, &p.h, 0.0)
+    synth_reset(p.y)
+}
+
+# Samples until the last note has died away.
+@flow_api
+function plug_tail(p: ptr<Outline>) -> i32 {
+    return (release_time(p.value[P_RELEASE]) * 2.2 * p.rate) as i32
+}
+
+@flow_api
+function plug_get(p: ptr<Outline>, i: i32) -> f64 {
+    return p.value[i]
+}
+
+@flow_api
+function plug_set(p: ptr<Outline>, i: i32, v: f64) -> void {
+    p.value[i] = v
+}
+
+# ---- its sound ------------------------------------------------------------------------------------
+
+@flow_api
+function plug_note(p: ptr<Outline>, note: i32, vel: f64) -> void {
+    if note < 0 or note > 127 {
+        return
+    }
+    if vel > 0.0 {
+        # A note that the pedal still holds is struck again.
+        synth_note(p.y, note, 0.0)
+        synth_note(p.y, note, vel)
+        p.down[note] = 1
+        return
+    }
+    p.down[note] = 0
+    if not p.pedal {
+        synth_note(p.y, note, 0.0)
+    }
+}
+
+# From -1 to 1. All the way is two semitones.
+@flow_api
+function plug_bend(p: ptr<Outline>, amount: f64) -> void {
+    p.bend = amount
+}
+
+@flow_api
+function plug_control(p: ptr<Outline>, number: i32, value: i32) -> void {
+    if number == 64 {
+        p.pedal = value >= 64
+        if not p.pedal {
+            for n in 0 to 128 {
+                if p.down[n] == 0 {
+                    synth_note(p.y, n, 0.0)
+                }
+            }
+        }
+    } elif number == 120 or number == 123 {
+        p.pedal = false
+        for n in 0 to 128 {
+            p.down[n] = 0
+            synth_note(p.y, n, 0.0)
+        }
+        if number == 120 {
+            synth_reset(p.y)
+            p.y.primed = true
+        }
+    }
+}
+
+# Keeps the last LISTEN samples of the side input, at 48 kHz or a little less, and looks for a note
+# in them, a few lengths of cycle in each block.
+function hear(p: ptr<Outline>, a: ptr<f32>, b: ptr<f32>, frames: i32) -> void {
+    if p.value[P_VOICE] < 0.5 or a == null {
+        p.heard = 0.0
+        p.searching = false
+        return
+    }
+    for i in 0 to frames {
+        p.ear_sum = p.ear_sum + (a[i] as f64) + (if b != null { b[i] as f64 } else { a[i] as f64 })
+        p.ear_n = p.ear_n + 1
+        if p.ear_n >= p.ear_skip {
+            p.ear[p.ear_at] = (p.ear_sum * 0.5 / (p.ear_n as f64)) as f32
+            p.ear_at = (p.ear_at + 1) % LISTEN
+            p.ear_new = p.ear_new + 1
+            p.ear_sum = 0.0
+            p.ear_n = 0
+        }
+    }
+    if p.searching {
+        if search_step(p.search, 40) {
+            p.searching = false
+            p.heard = search_end(p.search, p.cycle)
+        }
+    } elif p.ear_new >= LISTEN / 2 {
+        p.ear_new = 0
+        let mut line: array<f32, 2048> = [0.0 as f32; 2048]
+        for i in 0 to LISTEN {
+            line[i] = p.ear[(p.ear_at + i) % LISTEN]
+        }
+        p.searching = search_begin(p.search, &line[0], p.rate / (p.ear_skip as f64))
+        if not p.searching {
+            p.heard = 0.0
+        }
+    }
+    if p.heard > 0.0 {
+        let pace: f64 = 1.0 - exp(-9.0 * (frames as f64) / p.rate)
+        for i in 0 to PULLS {
+            p.h.voice[i] = p.h.voice[i] + (p.cycle[i] - p.h.voice[i]) * pace
+        }
+        p.h.voice_amount = p.h.voice_amount + (0.5 - p.h.voice_amount) * pace
+    }
+}
+
+function tables(p: ptr<Outline>, frames: i32) -> void {
+    # A step for each CHUNK at 48 kHz, whatever the length of the blocks and the rate.
+    p.since = p.since + frames
+    let each: i32 = ((CHUNK as f64) * p.rate / 48000.0) as i32
+    if p.since < each {
+        return
+    }
+    p.since = p.since - each
+    if p.since > each {
+        p.since = 0
+    }
+    if p.step == 0 {
+        p.set_time = p.time
+    }
+    waves_step(&p.w, &p.h, p.set_time, p.step)
+    p.step = (p.step + 1) % STEPS
+}
+
+# Makes `frames` samples for each ear. The side input is null when nothing is connected to it.
+@flow_api
+function plug_render(p: ptr<Outline>, left: ptr<f32>, right: ptr<f32>, side_l: ptr<f32>, side_r: ptr<f32>, frames: i32) -> void {
+    let mut at: i32 = 0
+    while at < frames {
+        let mut n: i32 = frames - at
+        if n > CHUNK {
+            n = CHUNK
+        }
+        let mouse: i32 = p.mouse
+        if mouse != p.mouse_was {
+            if p.mouse_was >= 0 {
+                plug_note(p, p.mouse_was, 0.0)
+            }
+            if mouse >= 0 {
+                plug_note(p, mouse, 0.8)
+            }
+            p.mouse_was = mouse
+        }
+        follow_values(p)
+        hear(p, if side_l != null { &side_l[at] } else { null }, if side_r != null { &side_r[at] } else { null }, n)
+        tables(p, n)
+        synth_render(p.y, p.buf, n)
+        for i in 0 to n {
+            left[at + i] = p.buf[i * 2]
+            right[at + i] = p.buf[i * 2 + 1]
+        }
+        p.time = p.time + (n as f64) / p.rate
+        at = at + n
+    }
+}
+
+# ---- its state ------------------------------------------------------------------------------------
+
+@flow_api
+function plug_state_size() -> i32 {
+    return STATE
+}
+
+@flow_api
+function plug_state_save(p: ptr<Outline>, out: ptr<f64>) -> void {
+    out[0] = VERSION
+    for i in 0 to PARAMS {
+        out[1 + i] = p.value[i]
+    }
+    out[1 + PARAMS] = p.h.voice_amount
+    for i in 0 to PULLS {
+        out[12 + i] = p.h.pull[i]
+        out[12 + PULLS + i] = p.h.voice[i]
+    }
+}
+
+# Returns 0 for numbers that are no state of this plugin, and changes nothing then.
+@flow_api
+function plug_state_load(p: ptr<Outline>, from: ptr<f64>, n: i32) -> i32 {
+    if n != STATE or from[0] != VERSION {
+        return 0
+    }
+    let mut range: array<f64, 4> = [0.0; 4]
+    for i in 0 to PARAMS {
+        plug_param_range(i, &range[0])
+        if not (from[1 + i] >= range[0] and from[1 + i] <= range[1]) {
+            return 0
+        }
+    }
+    for i in (1 + PARAMS) to STATE {
+        if not (from[i] > -100.0 and from[i] < 100.0) {
+            return 0
+        }
+    }
+    for i in 0 to PARAMS {
+        p.value[i] = from[1 + i]
+    }
+    p.h.voice_amount = from[1 + PARAMS]
+    for i in 0 to PULLS {
+        p.h.pull[i] = from[12 + i]
+        p.h.voice[i] = from[12 + PULLS + i]
+    }
+    return 1
+}
+
+# ---- its picture ----------------------------------------------------------------------------------
+
+@flow_api
+function plug_size(which: i32) -> i32 {
+    return if which == 0 { 1120 } else { 720 }
+}
+
+# Draws the editor. `v` holds the parameters, and what the user turns is changed there.
+@flow_api
+function plug_draw(p: ptr<Outline>, s: ptr<Sketch>, v: ptr<f64>) -> void {
+    # The picture keeps its own time, so it moves evenly, and stays close to the sound's.
+    p.seen_time = p.seen_time + s.dt
+    let off: f64 = p.time - p.seen_time
+    if off > 0.3 or off < -0.3 {
+        if p.y.peak > 0.0 {
+            p.seen_time = p.time
+        }
+    }
+    p.seen = p.h
+    p.seen.points = v[P_POINTS]
+    p.seen.spike = v[P_SPIKE]
+    p.seen.wobble = v[P_WOBBLE]
+    p.seen.twist = v[P_TWIST] * 2.0 + p.bend * 1.2
+    let amount: f64 = p.seen.voice_amount
+    let mut set: Settings = settings_of(v)
+    waves_trace(&p.seen_w, &p.seen, p.seen_time)
+    let mut say: string = "Drag the outline to bend it"
+    let mut more: string = "Hold notes to hear it, and bend the pitch to twist it"
+    if set.listening {
+        say = if p.heard > 0.0 { "Heard. The shape follows the side input" } else { "Send one steady note to the side input" }
+        more = "A voice, a string, anything with a pitch"
+    }
+    p.mouse = face_draw(s, &p.face, &p.seen, &set, p.y, &p.seen_w, say, more)
+    if p.seen.voice_amount != amount {
+        p.h.voice_amount = p.seen.voice_amount
+    }
+    v[P_POINTS] = p.seen.points
+    v[P_SPIKE] = p.seen.spike
+    v[P_WOBBLE] = p.seen.wobble
+    v[P_TWIST] = set.twist
+    v[P_VOLUME] = set.volume
+    v[P_ATTACK] = set.attack
+    v[P_DECAY] = set.decay
+    v[P_SUSTAIN] = set.sustain
+    v[P_RELEASE] = set.release
+    v[P_VOICE] = if set.listening { 1.0 } else { 0.0 }
+}
+
+# The editor is gone, and a key it held is let go.
+@flow_api
+function plug_hide(p: ptr<Outline>) -> void {
+    p.mouse = -1
+}

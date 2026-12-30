@@ -3,6 +3,8 @@
 import .shape { PULLS }
 
 extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
     function sqrt(x: f64) -> f64
     function floor(x: f64) -> f64
 }
@@ -10,38 +12,103 @@ extern {
 # The number of samples a cycle is looked for in.
 export const LISTEN: i32 = 2048
 
-# Looks for a steady note from 70 to 700 Hz in LISTEN samples. Writes one cycle of it to `out`,
-# PULLS numbers that swing up to 1 with the ends joined, and returns its pitch. Returns 0 when the
-# sound is too quiet or has no pitch, and leaves `out` as it was.
-export function one_cycle(x: ptr<f32>, rate: f64, out: ptr<f64>) -> f64 {
-    let short: i32 = (rate / 700.0) as i32
-    let long: i32 = (rate / 70.0) as i32
-    let n: i32 = LISTEN - long - 2
-    let mut power: f64 = 0.0
-    for i in 0 to n {
-        power = power + (x[i] as f64) * (x[i] as f64)
+const LONGEST: i32 = 720
+
+# One search. A sound thread runs it a few lengths at a time.
+export struct Search {
+    x: ptr<f32>,
+    rate: f64,
+    fits: ptr<f64>,
+    n: i32,
+    short: i32,
+    long: i32,
+    lag: i32,
+    power: f64,
+    best: f64
+}
+
+export function search_new() -> ptr<Search> {
+    let q: ptr<Search> = calloc(1, sizeof<Search>()) as ptr<Search>
+    q.x = calloc(LISTEN as i64, 4) as ptr<f32>
+    q.fits = calloc((LONGEST + 2) as i64, 8) as ptr<f64>
+    return q
+}
+
+export function search_free(q: ptr<Search>) -> void {
+    free(q.x as ptr<void>)
+    free(q.fits as ptr<void>)
+    free(q as ptr<void>)
+}
+
+# Starts on LISTEN samples at `rate`, up to 50000 a second. Returns false when they are too quiet.
+export function search_begin(q: ptr<Search>, x: ptr<f32>, rate: f64) -> bool {
+    q.rate = rate
+    q.short = (rate / 700.0) as i32
+    q.long = (rate / 70.0) as i32
+    if q.long > LONGEST - 2 {
+        q.long = LONGEST - 2
     }
-    if power / (n as f64) < 0.00002 {
-        return 0.0
+    q.n = LISTEN - q.long - 2
+    q.lag = q.short
+    q.best = 0.0
+    q.power = 0.0
+    for i in 0 to LISTEN {
+        q.x[i] = x[i]
     }
-    # How well the sound fits itself, moved by each length of cycle. The first length that fits
-    # almost as well as the best is the cycle. Later ones are two or three cycles.
-    let mut fits: array<f64, 720> = [0.0; 720]
-    let mut best: f64 = 0.0
-    for lag in short to (long + 1) {
+    for i in 0 to q.n {
+        q.power = q.power + (x[i] as f64) * (x[i] as f64)
+    }
+    return q.power / (q.n as f64) >= 0.00002
+}
+
+# Tries the next `count` lengths of cycle. Returns true when all have been tried.
+export function search_step(q: ptr<Search>, count: i32) -> bool {
+    # How well the sound fits itself, moved by each length of cycle.
+    let x: ptr<f32> = q.x
+    let mut left: i32 = count
+    while left > 0 and q.lag <= q.long {
+        let lag: i32 = q.lag
         let mut sum: f64 = 0.0
         let mut other: f64 = 0.0
-        for i in 0 to n {
+        for i in 0 to q.n {
             let b: f64 = x[i + lag] as f64
             sum = sum + (x[i] as f64) * b
             other = other + b * b
         }
-        let fit: f64 = sum / sqrt(power * other + 0.000000001)
-        fits[lag] = fit
-        if fit > best {
-            best = fit
+        let fit: f64 = sum / sqrt(q.power * other + 0.000000001)
+        q.fits[lag] = fit
+        if fit > q.best {
+            q.best = fit
         }
+        q.lag = lag + 1
+        left = left - 1
     }
+    return q.lag > q.long
+}
+
+# Looks for a steady note from 70 to 700 Hz in LISTEN samples. Writes one cycle of it to `out`,
+# PULLS numbers that swing up to 1 with the ends joined, and returns its pitch. Returns 0 when the
+# sound is too quiet or has no pitch, and leaves `out` as it was.
+export function one_cycle(x: ptr<f32>, rate: f64, out: ptr<f64>) -> f64 {
+    let q: ptr<Search> = search_new()
+    let mut hz: f64 = 0.0
+    if search_begin(q, x, rate) {
+        let _d: bool = search_step(q, LONGEST)
+        hz = search_end(q, out)
+    }
+    search_free(q)
+    return hz
+}
+
+# Writes the cycle that was found to `out` and returns its pitch, or 0 when there was none.
+export function search_end(q: ptr<Search>, out: ptr<f64>) -> f64 {
+    let x: ptr<f32> = q.x
+    let fits: ptr<f64> = q.fits
+    let short: i32 = q.short
+    let long: i32 = q.long
+    let best: f64 = q.best
+    # The first length that fits almost as well as the best is the cycle. Later ones are two or
+    # three cycles.
     if best < 0.75 {
         return 0.0
     }
@@ -93,5 +160,5 @@ export function one_cycle(x: ptr<f32>, rate: f64, out: ptr<f64>) -> f64 {
     for i in 0 to PULLS {
         out[i] = (line[i] - mean) / top
     }
-    return rate / cycle
+    return q.rate / cycle
 }

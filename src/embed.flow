@@ -6,7 +6,7 @@
 # The sketch file needs one function named `draw` that takes a ptr<Sketch>. `tools/embed.flow`
 # writes the two lines that join it to this module and builds the library.
 
-import .canvas { canvas_trim }
+import .canvas { canvas_trim, canvas_gpu }
 import .sketch { Sketch, sketch_new, sketch_free, sketch_resize, sketch_step, param_set, param_name, SPECTRUM_BINS, WAVE_SAMPLES, KEY_SLOTS }
 
 import .sound { Sound, sound_new, sound_feed }
@@ -50,6 +50,16 @@ function mural_resize(e: ptr<Embedded>, w: i32, h: i32, scale: f64) -> void {
 @flow_api
 function mural_trim(e: ptr<Embedded>) -> void {
     canvas_trim(&e.s.c)
+}
+
+# Moves the drawing of the sketch to the GPU, for a host that shows it in a Metal layer. Returns the
+# canvas for mural_gpu_present, or null where there is no Apple GPU. A resize puts it back on the CPU.
+@flow_api
+function mural_on_gpu(e: ptr<Embedded>) -> ptr<void> {
+    if canvas_gpu(&e.s.c) {
+        return e.s.c.gpu
+    }
+    return null
 }
 
 # Starts the frame at `time` seconds. Call the draw function of the sketch next, then read the

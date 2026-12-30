@@ -57,6 +57,13 @@ shape in `shape.flow` while a note is held.
 `bin/mural app examples/outline/main.flow Outline` builds it as a macOS app and puts it in
 /Applications. An `icon.flow` next to a sketch draws the icon of its app.
 
+`bin/mural plugin examples/outline/plugin.flow` builds the same instrument as CLAP, VST3 and Audio
+Unit and puts them where hosts look. An instrument is a Flow file that defines the functions in
+`native/plug/plug.h`: its parameters, its sound, its state and its picture. The formats come from
+[cplug](https://github.com/Tremus/CPLUG), with a few fixes, in `native/plug/cplug`. The plugin makes
+its sound on the host's audio thread and needs no open editor. In place of the microphone it takes a
+side input. It builds on macOS, for the kind of processor it is built on.
+
 `examples/` holds ten sketches. `controls.flow`, `mixer.flow` and `synth.flow` show every control, `effects.flow`
 the post effects, `listen.flow` draws the sound a host sends, and `live.flow` draws the microphone
 and a MIDI keyboard.
@@ -236,6 +243,7 @@ sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
 sh tests/play.sh       sound goes on through slow frames, and an app is built, signed and run
+sh tests/plugin.sh     the plugin in a small host: pitch, timing, state, editor, and the validators
 ```
 
 The last two skip what is not installed.
