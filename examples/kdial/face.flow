@@ -1,0 +1,433 @@
+# What the K-Dial looks like. The large picture is phase space: where a particle is, across, and how
+# fast it goes, up. A particle goes round one curve of equal energy, and friction takes it inward. The
+# grey arrows go round at the speed a particle would there. At k = 2 they all turn together.
+
+import mural.sketch { Sketch, hover, key_down, K_SHIFT }
+import mural.canvas { Canvas, save, restore, background, fill, fill_a, no_fill, no_stroke, stroke, stroke_a, stroke_width, line_join, line_cap }
+import mural.stroke { JOIN_ROUND, CAP_ROUND }
+import mural.shapes { begin_path, move_to, line_to, close_path, end_path, round_rect, circle, arc, line, triangle }
+import mural.clip { clip_rect }
+import mural.base { hsl }
+import mural.text { text, text_size, text_align, text_font, text_tracking, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT }
+import mural.widgets { theme, ui_id, ui_press, ui_double, clamp01 }
+import mural.music { keyboard, note_is_black }
+import mural.fx { bloom }
+import .particle { Well, Particle, VOICES, reach, pace }
+import .dials { D_K, D_PLUCK, D_HELD, D_RELEASE, D_DRIVE, D_LEVEL, D_MONO, dial_name, dial_least, dial_most, dial_start, dial_say }
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function pow(x: f64, y: f64) -> f64
+    function fabs(x: f64) -> f64
+    function atan2(y: f64, x: f64) -> f64
+    function snprintf(out: ptr<u8>, n: i64, fmt: string, ...) -> i32
+}
+
+export const FACE_W: i32 = 1080
+export const FACE_H: i32 = 800
+# Samples the scope keeps. The sound writes them round and round.
+export const SCOPE: i32 = 4096
+
+const HALF_TURN: f64 = 3.141592653589793
+const RINGS: i32 = 11
+const ARROWS: i32 = 5
+const FIRST: i32 = 36
+const KEYS: i32 = 61
+const BRIGHT: i32 = 0xe9ebf2
+const QUIET: i32 = 0x7d8292
+const CARD: i32 = 0x0e0f14
+const BORDER: i32 = 0x262933
+
+# The phase portrait, in points.
+const BOX_X: f64 = 20.0
+const BOX_Y: f64 = 20.0
+const BOX: f64 = 580.0
+const ACROSS: f64 = 236.0
+const SIDE: f64 = 616.0
+const SIDE_W: f64 = 444.0
+
+export struct Face {
+    # How far round each ring of arrows is, and each particle.
+    ring: array<f64, 11>,
+    turn: array<f64, 8>,
+    # How bright each particle is, which fades when it stops.
+    light: array<f64, 8>,
+    size: array<f64, 8>
+}
+
+export function face_new() -> Face {
+    theme(0xb48cff, BRIGHT, 0x24262f, 0x14151b)
+    let mut f: Face = Face { ring: [0.0; 11], turn: [0.0; 8], light: [0.0; 8], size: [0.0; 8] }
+    for i in 0 to RINGS {
+        f.ring[i] = (i as f64) * 0.71
+    }
+    return f
+}
+
+function voice_color(i: i32, light: f64) -> i32 {
+    # Neighbours are far apart, so two notes in a row do not look alike.
+    return hsl(((i * 3) % 8) as f64 / 8.0 + 0.56, 0.78, light)
+}
+
+function sign_pow(v: f64, p: f64) -> f64 {
+    if v == 0.0 {
+        return 0.0
+    }
+    let m: f64 = pow(fabs(v), p)
+    return if v < 0.0 { -m } else { m }
+}
+
+# A point of the curve with the speed `rho` at the middle, `a` round it. It goes clockwise.
+function orbit_x(k: f64, rho: f64, a: f64) -> f64 {
+    return BOX_X + BOX * 0.5 + ACROSS * reach(k, rho * rho) * sign_pow(sin(a), 2.0 / k)
+}
+
+function orbit_y(rho: f64, a: f64) -> f64 {
+    return BOX_Y + BOX * 0.5 - ACROSS * rho * cos(a)
+}
+
+function card(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64) -> void {
+    c.fill(CARD)
+    c.stroke(BORDER)
+    c.stroke_width(1.0)
+    c.round_rect(x, y, w, h, 10.0)
+    c.no_stroke()
+}
+
+function caption(c: ptr<Canvas>, words: string, x: f64, y: f64) -> void {
+    c.no_stroke()
+    c.fill(QUIET)
+    c.text_size(10.0)
+    c.text_tracking(1.2)
+    c.text(words, x, y)
+    c.text_tracking(0.0)
+}
+
+function draw_flow(s: ptr<Sketch>, f: ptr<Face>, k: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.no_fill()
+    for r in 0 to RINGS {
+        let rho: f64 = 0.16 + 0.15 * (r as f64)
+        f.ring[r] = f.ring[r] + s.dt * 0.5 * pow(rho, 1.0 - 2.0 / k)
+        if f.ring[r] > 2.0 * HALF_TURN {
+            f.ring[r] = f.ring[r] - 2.0 * HALF_TURN
+        }
+        for n in 0 to ARROWS {
+            let from: f64 = f.ring[r] + (n as f64) * 2.0 * HALF_TURN / (ARROWS as f64)
+            c.stroke_a(0x9aa3b8, 0.3)
+            c.stroke_width(1.0)
+            c.begin_path()
+            for i in 0 to 25 {
+                let a: f64 = from + 0.85 * (i as f64) / 24.0
+                if i == 0 {
+                    c.move_to(orbit_x(k, rho, a), orbit_y(rho, a))
+                } else {
+                    c.line_to(orbit_x(k, rho, a), orbit_y(rho, a))
+                }
+            }
+            c.end_path()
+            let hx: f64 = orbit_x(k, rho, from + 0.85)
+            let hy: f64 = orbit_y(rho, from + 0.85)
+            let dx: f64 = orbit_x(k, rho, from + 0.87) - orbit_x(k, rho, from + 0.83)
+            let dy: f64 = orbit_y(rho, from + 0.87) - orbit_y(rho, from + 0.83)
+            let far: f64 = sqrt(dx * dx + dy * dy)
+            if far > 0.001 {
+                let ux: f64 = dx / far * 6.0
+                let uy: f64 = dy / far * 6.0
+                c.no_stroke()
+                c.fill_a(0x9aa3b8, 0.45)
+                c.triangle(hx + ux, hy + uy, hx - uy * 0.5, hy + ux * 0.5, hx + uy * 0.5, hy - ux * 0.5)
+                c.no_fill()
+            }
+        }
+    }
+}
+
+function draw_particles(s: ptr<Sketch>, f: ptr<Face>, w: ptr<Well>, k: f64) -> void {
+    let c: ptr<Canvas> = &s.c
+    c.line_join(JOIN_ROUND)
+    for i in 0 to VOICES {
+        let p: ptr<Particle> = &w.p[i]
+        let rho: f64 = if p.on and p.e > 0.0 { sqrt(p.e) } else { 0.0 }
+        if rho > 0.004 {
+            f.size[i] = rho
+            f.light[i] = 1.0
+        } else {
+            f.light[i] = f.light[i] * 0.85
+        }
+        # Slow enough to see, and the higher the note the faster.
+        f.turn[i] = f.turn[i] + s.dt * 5.0 * sqrt(p.hz / 440.0 + 0.02)
+        if f.turn[i] > 2.0 * HALF_TURN {
+            f.turn[i] = f.turn[i] - 2.0 * HALF_TURN
+        }
+        if f.light[i] < 0.02 {
+            continue
+        }
+        let shown: f64 = f.size[i]
+        c.stroke_a(voice_color(i, 0.68), 0.9 * f.light[i])
+        c.stroke_width(2.5)
+        c.fill_a(voice_color(i, 0.5), 0.07 * f.light[i])
+        c.begin_path()
+        for n in 0 to 160 {
+            let a: f64 = (n as f64) * 2.0 * HALF_TURN / 160.0
+            if n == 0 {
+                c.move_to(orbit_x(k, shown, a), orbit_y(shown, a))
+            } else {
+                c.line_to(orbit_x(k, shown, a), orbit_y(shown, a))
+            }
+        }
+        c.close_path()
+        c.end_path()
+        c.no_stroke()
+        c.fill_a(0xffffff, f.light[i])
+        c.circle(orbit_x(k, shown, f.turn[i]), orbit_y(shown, f.turn[i]), 5.0)
+    }
+}
+
+# The well, with a line for each particle at the height of its energy, from wall to wall.
+function draw_well(c: ptr<Canvas>, f: ptr<Face>, k: f64, x: f64, y: f64, w: f64, h: f64) -> void {
+    let mid: f64 = x + w * 0.5
+    let floor: f64 = y + h - 14.0
+    let wide: f64 = w * 0.5 - 16.0
+    let tall: f64 = h - 44.0
+    for i in 0 to VOICES {
+        if f.light[i] >= 0.02 {
+            let e: f64 = clamp01(f.size[i] * f.size[i])
+            let a: f64 = reach(k, e) * wide
+            c.stroke_a(voice_color(i, 0.65), f.light[i])
+            c.stroke_width(2.0)
+            c.line(mid - a, floor - e * tall, mid + a, floor - e * tall)
+            c.no_stroke()
+            c.fill_a(0xffffff, f.light[i])
+            let at: f64 = sign_pow(sin(f.turn[i]), 2.0 / k)
+            c.circle(mid + a * at, floor - e * tall, 2.6)
+        }
+    }
+    c.no_fill()
+    c.stroke(BRIGHT)
+    c.stroke_width(2.0)
+    c.line_join(JOIN_ROUND)
+    c.begin_path()
+    for i in 0 to 65 {
+        let u: f64 = (i as f64) / 32.0 - 1.0
+        let v: f64 = if u == 0.0 { 0.0 } else { pow(fabs(u), k) }
+        if i == 0 {
+            c.move_to(mid + u * wide, floor - v * tall)
+        } else {
+            c.line_to(mid + u * wide, floor - v * tall)
+        }
+    }
+    c.end_path()
+}
+
+# The sound that went out last, from a rise through the middle, so it stands still.
+function draw_scope(c: ptr<Canvas>, scope: ptr<f32>, at: i32, rate: f64, x: f64, y: f64, w: f64, h: f64) -> void {
+    let mask: i32 = SCOPE - 1
+    let mut span: i32 = (rate * 0.018) as i32
+    if span > SCOPE / 2 {
+        span = SCOPE / 2
+    }
+    let mut from: i32 = at - span
+    let mut look: i32 = 0
+    while look < SCOPE - span - 64 {
+        if scope[(from - 1) & mask] < (0.0 as f32) and scope[from & mask] >= (0.0 as f32) {
+            break
+        }
+        from = from - 1
+        look = look + 1
+    }
+    c.no_fill()
+    c.stroke(BRIGHT)
+    c.stroke_width(2.0)
+    c.line_join(JOIN_ROUND)
+    c.begin_path()
+    let points: i32 = w as i32
+    for i in 0 to points {
+        let place: f64 = (i as f64) * (span as f64) / (points as f64)
+        let v: f64 = scope[(from + (place as i32)) & mask] as f64
+        let py: f64 = y + h * 0.5 - v * h * 0.5
+        if i == 0 {
+            c.move_to(x, py)
+        } else {
+            c.line_to(x + (i as f64), py)
+        }
+    }
+    c.end_path()
+}
+
+# A dial with its value under it. Drag up and down, with shift for fine moves, or turn the wheel. A
+# double click brings back the start.
+function dial(s: ptr<Sketch>, i: i32, v: ptr<f64>, cx: f64, cy: f64, color: i32) -> void {
+    let c: ptr<Canvas> = &s.c
+    let r: f64 = 38.0
+    let lo: f64 = dial_least(i)
+    let hi: f64 = dial_most(i)
+    let id: i32 = ui_id(77, cx, cy)
+    let inside: bool = s.hover(cx - r, cy - r, r * 2.0, r * 2.0)
+    let state: i32 = ui_press(s, id, inside)
+    let mut n: f64 = clamp01((v[i] - lo) / (hi - lo))
+    if state == 1 {
+        if ui_double(s, id) {
+            v[i] = dial_start(i)
+            n = clamp01((v[i] - lo) / (hi - lo))
+            s.ui_active = 0
+        }
+        s.ui_from = s.mouse_y
+        s.ui_value = n
+    } elif state == 2 {
+        let far: f64 = if s.key_down(K_SHIFT) { 900.0 } else { 180.0 }
+        n = clamp01(s.ui_value + (s.ui_from - s.mouse_y) / far)
+        if s.mouse_y != s.ui_from or v[i] != lo + (hi - lo) * n {
+            v[i] = lo + (hi - lo) * n
+        }
+    } elif inside and s.ui_active == 0 and s.wheel != 0.0 {
+        n = clamp01(n + s.wheel * 0.01)
+        v[i] = lo + (hi - lo) * n
+    }
+    let a0: f64 = 0.75 * HALF_TURN
+    let an: f64 = a0 + 1.5 * HALF_TURN * n
+    c.no_stroke()
+    c.fill(0x16171e)
+    c.circle(cx, cy, r - 7.0)
+    c.no_fill()
+    c.line_cap(CAP_ROUND)
+    c.stroke_width(4.0)
+    c.stroke(0x24262f)
+    c.arc(cx, cy, r, a0, a0 + 1.5 * HALF_TURN)
+    if n > 0.001 {
+        c.stroke_a(color, 0.22)
+        c.stroke_width(9.0)
+        c.arc(cx, cy, r, a0, an)
+        c.stroke(color)
+        c.stroke_width(3.5)
+        c.arc(cx, cy, r, a0, an)
+    }
+    c.stroke(BRIGHT)
+    c.stroke_width(2.5)
+    c.line(cx + cos(an) * 14.0, cy + sin(an) * 14.0, cx + cos(an) * 26.0, cy + sin(an) * 26.0)
+    c.no_stroke()
+    let mut words: array<u8, 32> = [0; 32]
+    dial_say(i, v[i], &words[0], 32)
+    c.text_align(ALIGN_CENTER)
+    c.fill(BRIGHT)
+    c.text_size(13.0)
+    c.text(&words[0] as string, cx, cy + r + 14.0)
+    c.fill(QUIET)
+    c.text_size(11.0)
+    c.text(dial_name(i), cx, cy + r + 30.0)
+    c.text_align(ALIGN_LEFT)
+}
+
+function choice(s: ptr<Sketch>, words: string, on: bool, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let state: i32 = ui_press(s, ui_id(78, x, y), s.hover(x, y, w, h))
+    c.fill(if on { 0x1d1829 } else { 0x121319 })
+    c.stroke(if on { 0xb48cff } else { BORDER })
+    c.stroke_width(if on { 2.0 } else { 1.0 })
+    c.round_rect(x, y, w, h, 7.0)
+    c.no_stroke()
+    c.fill(if on { BRIGHT } else { QUIET })
+    c.text_size(12.0)
+    c.text_align(ALIGN_CENTER)
+    c.text(words, x + w * 0.5, y + h * 0.5 + 4.0)
+    c.text_align(ALIGN_LEFT)
+    return state == 1
+}
+
+# The library's keyboard finds the key under the pointer. The keys are painted here, dark, and in
+# the color of the particle that sounds.
+function draw_keys(s: ptr<Sketch>, w: ptr<Well>, x: f64, y: f64, wide: f64, h: f64) -> i32 {
+    let c: ptr<Canvas> = &s.c
+    let mouse: i32 = s.keyboard(FIRST, KEYS, x, y, wide, h)
+    let mut whites: i32 = 0
+    for n in FIRST to (FIRST + KEYS) {
+        if not note_is_black(n) {
+            whites = whites + 1
+        }
+    }
+    let step: f64 = wide / (whites as f64)
+    c.no_stroke()
+    c.fill(0x08090c)
+    c.round_rect(x - 1.0, y - 1.0, wide + 2.0, h + 2.0, 4.0)
+    for pass in 0 to 2 {
+        let mut before: i32 = 0
+        for n in FIRST to (FIRST + KEYS) {
+            let black: bool = note_is_black(n)
+            if black == (pass == 1) {
+                let mut color: i32 = if black { 0x08090c } else { 0x24262f }
+                for i in 0 to VOICES {
+                    if w.p[i].on and w.p[i].held and w.p[i].note == n {
+                        color = voice_color(i, 0.55)
+                    }
+                }
+                c.fill(color)
+                if black {
+                    c.round_rect(x + step * (before as f64) - step * 0.31, y, step * 0.62, h * 0.62, 2.0)
+                } else {
+                    c.round_rect(x + step * (before as f64) + 0.75, y, step - 1.5, h, 3.0)
+                }
+            }
+            if not black {
+                before = before + 1
+            }
+        }
+    }
+    return mouse
+}
+
+# Draws a frame. `v` holds the parameters, and what the user turns is changed there. Returns the note
+# under the mouse on the drawn keyboard, or -1.
+export function face_draw(s: ptr<Sketch>, f: ptr<Face>, w: ptr<Well>, v: ptr<f64>, scope: ptr<f32>, at: i32) -> i32 {
+    let c: ptr<Canvas> = &s.c
+    let k: f64 = v[D_K]
+    c.background(0x060709)
+    card(c, BOX_X, BOX_Y, BOX, BOX)
+    c.save()
+    c.clip_rect(BOX_X + 1.0, BOX_Y + 1.0, BOX - 2.0, BOX - 2.0)
+    draw_flow(s, f, k)
+    draw_particles(s, f, w, k)
+    c.restore()
+    card(c, SIDE, 96.0, 284.0, 132.0)
+    card(c, SIDE + 296.0, 96.0, 148.0, 132.0)
+    draw_scope(c, scope, at, w.rate, SIDE + 12.0, 112.0, 260.0, 112.0)
+    draw_well(c, f, k, SIDE + 296.0, 96.0, 148.0, 132.0)
+    # A light for each particle, as bright as it is loud.
+    for i in 0 to VOICES {
+        let x: f64 = SIDE + (i as f64) * 57.0
+        c.fill(voice_color(i, 0.13 + 0.42 * f.light[i] * clamp01(0.35 + f.size[i])))
+        c.stroke_a(voice_color(i, 0.6), 0.35 + 0.65 * f.light[i])
+        c.stroke_width(1.5)
+        c.round_rect(x, 20.0, 45.0, 45.0, 7.0)
+    }
+    c.bloom(0.4, 0.7, 14.0)
+
+    caption(c, "PHASE", BOX_X + 18.0, BOX_Y + 26.0)
+    caption(c, "VOICES", SIDE, 83.0)
+    caption(c, "OUTPUT", SIDE + 12.0, 114.0)
+    caption(c, "WELL", SIDE + 308.0, 114.0)
+    let mut words: array<u8, 32> = [0; 32]
+    let _n: i32 = snprintf(&words[0], 32, "k %.2f", k)
+    c.fill(BRIGHT)
+    c.text_size(24.0)
+    c.text_align(ALIGN_RIGHT)
+    c.text(&words[0] as string, BOX_X + BOX - 20.0, BOX_Y + BOX - 20.0)
+    c.text_align(ALIGN_LEFT)
+
+    card(c, SIDE, 240.0, SIDE_W, 360.0)
+    dial(s, D_K, v, SIDE + 82.0, 296.0, 0xffd84d)
+    dial(s, D_PLUCK, v, SIDE + 222.0, 296.0, 0xffd84d)
+    dial(s, D_HELD, v, SIDE + 362.0, 296.0, 0xff6f91)
+    dial(s, D_RELEASE, v, SIDE + 82.0, 428.0, 0xff6f91)
+    dial(s, D_DRIVE, v, SIDE + 222.0, 428.0, 0x8fc4ff)
+    dial(s, D_LEVEL, v, SIDE + 362.0, 428.0, 0x8fc4ff)
+    let mono: bool = v[D_MONO] >= 0.5
+    if choice(s, "Poly", not mono, SIDE + 44.0, 536.0, 172.0, 38.0) {
+        v[D_MONO] = 0.0
+    }
+    if choice(s, "Mono", mono, SIDE + 228.0, 536.0, 172.0, 38.0) {
+        v[D_MONO] = 1.0
+    }
+    return draw_keys(s, w, 20.0, 620.0, s.width - 40.0, 160.0)
+}

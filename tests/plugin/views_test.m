@@ -1,11 +1,13 @@
 /* Plays a note on the VST3 and the Audio Unit, and opens their editors as hosts do, off the screen, in one program:
- * views_test Outline.vst3 Outline.component. The Audio Unit does not have to be installed. */
+ * views_test Name.vst3 Name.component width height, where the
+ * size is that of the editor in points. The Audio Unit does not have to be installed. */
 #import <AudioToolbox/AudioToolbox.h>
 #import <AudioUnit/AUCocoaUIView.h>
 #import <Cocoa/Cocoa.h>
 #include "vst3_c_api.h"
 
 static int failed;
+static int view_w, view_h;
 #define CHECK(what) do { if (!(what)) { failed++; printf("FAILED line %d: %s\n", __LINE__, #what); } } while (0)
 
 static NSWindow* window(double w, double h) {
@@ -93,13 +95,13 @@ static void vst3(const char* path) {
     CHECK(c->lpVtbl->initialize(c, NULL) == Steinberg_kResultOk);
     Steinberg_Vst_IEditController* e = NULL;
     CHECK(c->lpVtbl->queryInterface(c, Steinberg_Vst_IEditController_iid, (void**)&e) == Steinberg_kResultOk);
-    CHECK(e->lpVtbl->getParameterCount(e) >= 10);
+    CHECK(e->lpVtbl->getParameterCount(e) > 1);
     vst3_note(c);
     for (int round = 0; round < 2; round++) {
         Steinberg_IPlugView* v = e->lpVtbl->createView(e, "editor");
         CHECK(v != NULL);
         struct Steinberg_ViewRect r = { 0 };
-        CHECK(v->lpVtbl->getSize(v, &r) == Steinberg_kResultOk && r.right == 896 && r.bottom == 576);
+        CHECK(v->lpVtbl->getSize(v, &r) == Steinberg_kResultOk && r.right == view_w && r.bottom == view_h);
         NSWindow* win = window(r.right, r.bottom);
         CHECK(v->lpVtbl->attached(v, (__bridge void*)win.contentView, "NSView") == Steinberg_kResultOk);
         look(lib, win.contentView, "VST3");
@@ -150,8 +152,8 @@ static void audio_unit(const char* path) {
     Class factory = [[NSBundle bundleWithURL:(__bridge NSURL*)ui.mCocoaAUViewBundleLocation] classNamed:(__bridge NSString*)ui.mCocoaAUViewClass[0]];
     CHECK(factory != Nil);
     NSView* view = [(id<AUCocoaUIBase>)[factory new] uiViewForAudioUnit:unit withSize:NSMakeSize(0, 0)];
-    CHECK(view.frame.size.width == 896);
-    NSWindow* win = window(896, 576);
+    CHECK(view.frame.size.width == view_w);
+    NSWindow* win = window(view_w, view_h);
     [win.contentView addSubview:view];
     look(lib, win.contentView, "Audio Unit");
     /* The unit goes first and its view after it. */
@@ -162,7 +164,9 @@ static void audio_unit(const char* path) {
 }
 
 int main(int argc, char** argv) {
-    (void)argc;
+    if (argc < 5) return 2;
+    view_w = atoi(argv[3]);
+    view_h = atoi(argv[4]);
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];

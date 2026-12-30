@@ -64,6 +64,12 @@ Unit and puts them where hosts look. An instrument is a Flow file that defines t
 its sound on the host's audio thread and needs no open editor. In place of the microphone it takes a
 side input. It builds on macOS, for the kind of processor it is built on.
 
+`examples/kdial/` is a second instrument, built the same way. Each note is a particle in the well
+`c|x|^k`, and the sound is where the particle is. At k = 2 a note keeps its pitch as it dies away. Above
+2 the pitch falls and below 2 it rises. It follows
+[The K-Dial Oscillator](https://k-dial.langer-marc-19.workers.dev/k-dial/), an article and a Mac app. The
+code and the drawing here were written from the physics in the article.
+
 `examples/` holds ten sketches. `controls.flow`, `mixer.flow` and `synth.flow` show every control, `effects.flow`
 the post effects, `listen.flow` draws the sound a host sends, and `live.flow` draws the microphone
 and a MIDI keyboard.
@@ -237,13 +243,13 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              151 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline`
+flow test              159 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline` and `kdial`
 flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
 sh tests/play.sh       sound goes on through slow frames, and an app is built, signed and run
-sh tests/plugin.sh     the plugin in a small host: pitch, timing, state, editor, and the validators
+sh tests/plugin.sh     both plugins in a small host: pitch, timing, state, editor, and the validators
 ```
 
 The last two skip what is not installed.
