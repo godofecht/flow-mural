@@ -73,7 +73,13 @@ function differ(apply: (ptr<Canvas>) -> void, step: i32) -> i32 {
 function blur_small(c: ptr<Canvas>) -> void { c.blur(3.0) }
 function blur_half(c: ptr<Canvas>) -> void { c.blur(7.0) }
 function blur_wide(c: ptr<Canvas>) -> void { c.blur(30.0) }
-function glow(c: ptr<Canvas>) -> void { c.bloom(0.5, 0.8, 16.0) }
+# The square is a little brighter than the threshold, which shows when the threshold is off.
+function glow(c: ptr<Canvas>) -> void {
+    c.fill(0x209060)
+    c.rect(8.0, 8.0, 32.0, 32.0)
+    c.bloom(0.5, 0.8, 16.0)
+}
+
 function swirl(c: ptr<Canvas>) -> void { c.feedback(1.07, 0.13, 0.9) }
 function split(c: ptr<Canvas>) -> void { c.chromatic(3.0, 0.7) }
 function squares(c: ptr<Canvas>) -> void { c.pixelate(9.0) }

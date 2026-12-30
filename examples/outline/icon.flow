@@ -1,0 +1,52 @@
+# The icon of the app: the shape in three colors, one inside the other.
+
+import mural.sketch { Sketch }
+import mural.window { sketch_open, frame }
+import mural.canvas { Canvas, background, fill_with, stroke, stroke_width, line_join }
+import mural.stroke { JOIN_ROUND }
+import mural.shapes { begin_path, move_to, line_to, close_path, end_path }
+import mural.gradients { radial }
+import mural.paint { stop }
+import mural.base { hsl }
+import mural.fx { bloom }
+import .shape { Shape, outline, PULLS }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+}
+
+const STEPS: i32 = 1024
+
+function draw(c: ptr<Canvas>, h: ptr<Shape>, size: f64, hue: f64, turn: f64) -> void {
+    let color: i32 = hsl(hue, 0.75, 0.6)
+    let mut at: array<f64, 2> = [0.0, 0.0]
+    c.fill_with(c.radial(512.0, 512.0, 0.0, size * 1.4).stop(0.0, color, 0.05).stop(1.0, color, 0.5))
+    c.stroke(color)
+    c.stroke_width(16.0)
+    c.line_join(JOIN_ROUND)
+    c.begin_path()
+    for i in 0 to STEPS {
+        outline(h, (i as f64) / (STEPS as f64), turn, &at[0])
+        if i == 0 {
+            c.move_to(512.0 + size * at[0], 512.0 + size * at[1])
+        } else {
+            c.line_to(512.0 + size * at[0], 512.0 + size * at[1])
+        }
+    }
+    c.close_path()
+    c.end_path()
+}
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_open(1024, 1024, "Icon")
+    let mut h: Shape = Shape { points: 5.0, spike: 0.32, wobble: 0.3, twist: 0.0, pull: calloc(PULLS as i64, 8) as ptr<f64>, voice: calloc(PULLS as i64, 8) as ptr<f64>, voice_amount: 0.0 }
+    while s.frame() {
+        let c: ptr<Canvas> = &s.c
+        c.background(0x0b0c12)
+        draw(c, &h, 330.0, 0.96, 0.6)
+        draw(c, &h, 225.0, 0.09, 1.0)
+        draw(c, &h, 125.0, 0.44, 1.4)
+        c.bloom(0.5, 0.4, 24.0)
+    }
+    return 0
+}

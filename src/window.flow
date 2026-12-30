@@ -28,6 +28,7 @@ extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function usleep(us: i32) -> i32
     function getenv(name: string) -> string
+    function exit(code: i32) -> void
     function strcmp(a: string, b: string) -> i32
     function mural_gpu_present(g: ptr<void>) -> ptr<void>
     function mural_gpu_shown() -> i32
@@ -59,8 +60,12 @@ function pick_canvas(s: ptr<Sketch>) -> void {
     }
 }
 
-# Opens a window of w by h points.
+# Opens a window of w by h points. With MURAL_BUILD_ONLY in the environment the program ends here:
+# `mural app` wants the program that `flow gfx` builds, and no window.
 export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
+    if (getenv("MURAL_BUILD_ONLY") as ptr<u8>) != null {
+        exit(0)
+    }
     let g: Gfx = gfx_open_hidpi(w, h, title, 0)
     let m: GfxMetrics = gfx_metrics(g)
     let mut scale: f64 = m.scale

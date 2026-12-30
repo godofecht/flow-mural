@@ -6,6 +6,7 @@
 #   mural watch sketch.flow                the same, and edits show while it runs
 #   mural record sketch.flow [flow record options]
 #   mural shot sketch.flow out.ppm [frame] save one frame, the 30th if none is named
+#   mural app sketch.flow "Name" [folder]  build a macOS app into /Applications, or the folder named
 #   mural embed sketch.flow out.dylib      build a library a host program can load (native/mural.h)
 #   mural visual shader.flow out_folder    turn a Flow shader into a Kahlo visual and a YUI shader
 #   mural pack id "Name" out_folder shader.flow...   make a Kahlo pack of visuals
@@ -55,6 +56,8 @@ shot)
     last=$(ls "$tmp"/frame_*.ppm | tail -1)
     mv "$last" "$out"
     rm -rf "$tmp" ;;
+app)
+    exec sh "$here/tools/app.sh" "$here" "$flow_root" "$@" ;;
 embed)
     sketch=$1; out=$2
     [ -n "$sketch" ] && [ -n "$out" ] || { echo "usage: mural embed sketch.flow out.dylib" >&2; exit 2; }

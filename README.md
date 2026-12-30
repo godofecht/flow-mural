@@ -54,6 +54,8 @@ folder: a `flow.toml` that names the library, and a first sketch.
 is to the right and the right ear how far down, once around for each cycle of the note. A circle is
 a pure tone. `flow gfx examples/outline/main.flow` plays it, and `bin/mural watch` lets you edit the
 shape in `shape.flow` while a note is held.
+`bin/mural app examples/outline/main.flow Outline` builds it as a macOS app and puts it in
+/Applications. An `icon.flow` next to a sketch draws the icon of its app.
 
 `examples/` holds ten sketches. `controls.flow`, `mixer.flow` and `synth.flow` show every control, `effects.flow`
 the post effects, `listen.flow` draws the sound a host sends, and `live.flow` draws the microphone
@@ -233,6 +235,7 @@ flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
+sh tests/play.sh       sound goes on through slow frames, and an app is built, signed and run
 ```
 
 The last two skip what is not installed.
