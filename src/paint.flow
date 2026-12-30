@@ -126,6 +126,13 @@ function grad_build(g: ptr<Gradient>) -> void {
     g.built = true
 }
 
+# Makes the table of colours when a stop has changed since it was made.
+export function grad_ready(g: ptr<Gradient>) -> void {
+    if not g.built {
+        grad_build(g)
+    }
+}
+
 function grad_wrap(t: f64, spread: i32) -> f64 {
     if spread == SPREAD_REPEAT {
         return t - floor(t)
@@ -227,9 +234,7 @@ export function paint_span(p: ptr<Paint>, y: i32, x: i32, n: i32, out: ptr<f64>)
         return
     }
     let gr: ptr<Gradient> = p.grad
-    if not gr.built {
-        grad_build(gr)
-    }
+    grad_ready(gr)
     let px: f64 = (x as f64) + 0.5
     let py: f64 = (y as f64) + 0.5
     let mut ux: f64 = p.ia * px + p.ic * py + p.ie

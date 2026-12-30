@@ -12,7 +12,9 @@
 # deep. A layer does not follow the clip when it is put down. It costs time and memory for the
 # box of pixels that was drawn in it, so a small shape in a layer is cheap on a large canvas.
 
-import .canvas { Canvas, ink_add }
+import .canvas { Canvas, ink_add, on_gpu }
+import .gpu { gpu_put }
+import .paint { Paint, paint_solid, PAINT_IMAGE }
 import .blend { blend_span, BLEND_NORMAL }
 import .fx_blur { blur_pixels, shrink, grow }
 import .blend_solid { solid_span }
@@ -166,6 +168,20 @@ function put(c: ptr<Canvas>, src: ptr<u8>, stride: i32, ox: i32, oy: i32, x0: i3
         return
     }
     ink_add(c, xa, ya, xb, yb)
+    if on_gpu(c) {
+        let mut p: Paint = paint_solid(0xffffff, 1.0)
+        p.kind = PAINT_IMAGE
+        p.tex = src
+        p.tw = stride
+        p.tx0 = xa - ox
+        p.ty0 = ya - oy
+        p.tx1 = xb - ox
+        p.ty1 = yb - oy
+        p.ie = -(ox as f64)
+        p.ig = -(oy as f64)
+        let _none: ptr<f32> = gpu_put(c, &p, xa, ya, xb, yb, alpha, mode, false)
+        return
+    }
     let inv: f64 = 1.0 / 255.0
     let whole: bool = mode == BLEND_NORMAL and alpha >= 0.999
     for y in ya to yb {
@@ -221,6 +237,21 @@ function put_cover(c: ptr<Canvas>, src: ptr<u8>, sw: i32, ox: i32, oy: i32, sh: 
         return
     }
     ink_add(c, xa, ya, xb, yb)
+    if on_gpu(c) {
+        let mut p: Paint = paint_solid(color, 1.0)
+        let out: ptr<f32> = gpu_put(c, &p, xa, ya, xb, yb, alpha, BLEND_NORMAL, true)
+        if out == null {
+            return
+        }
+        for y in ya to yb {
+            let line: ptr<u8> = &src[((y - oy) * sw - ox) * 4]
+            let into: ptr<f32> = &out[(y - ya) * (xb - xa)]
+            for x in xa to xb {
+                into[x - xa] = ((line[x * 4 + 3] as f64) / 255.0) as f32
+            }
+        }
+        return
+    }
     let inv: f64 = 1.0 / 255.0
     let r: f64 = (((color >> 16) & 255) as f64) * inv
     let g: f64 = (((color >> 8) & 255) as f64) * inv

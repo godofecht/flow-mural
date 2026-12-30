@@ -84,6 +84,8 @@ export struct Sketch {
     fit: i32,
     # True in a window with a real clock. False with no window and in a recording.
     live: bool,
+    # How many frames the GPU canvas had shown when the last one was handed over.
+    shown: i32,
     # The bytes the last key typed.
     typed: ptr<u8>,
     open: bool,
@@ -139,6 +141,7 @@ export function sketch_new(w: i32, h: i32, scale: f64) -> Sketch {
         wheel_total: 0,
         fit: -1,
         live: false,
+        shown: 0,
         typed: calloc(8, 1) as ptr<u8>,
         open: true,
         panel: false,

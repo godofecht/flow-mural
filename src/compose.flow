@@ -2,9 +2,10 @@
 # Puts outlines on the picture: adds a path to the raster under the current transform, then
 # paints the covered pixels through the clip with the current blend.
 
-import .canvas { Canvas, ink_add }
+import .canvas { Canvas, ink_add, on_gpu }
+import .gpu { gpu_edges, gpu_cover }
 import .mat { Mat, mat_x, mat_y, mat_zoom }
-import .raster { raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, FILL_NONZERO }
+import .raster { raster_line, raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done, raster_replay, FILL_NONZERO }
 import .paint { Paint, paint_span, PAINT_SOLID, PAINT_IMAGE }
 import .blend { blend_span, BLEND_NORMAL }
 import .blend_solid { solid_span }
@@ -27,6 +28,40 @@ export function canvas_paint_row(c: ptr<Canvas>, p: ptr<Paint>, y: i32, xa: i32,
     }
     paint_span(p, y, xa, xb - xa, c.row)
     blend_span(&c.s.px[(y * sw + xa) * 4], c.row, cov, xb - xa, c.st.alpha, c.st.blend, mk)
+}
+
+# Sends the next edges to the list for the GPU, or to the buffer of the CPU. Clips and combined
+# shapes read coverage back, so theirs is worked out on the CPU.
+function pick_raster(c: ptr<Canvas>) -> void {
+    c.ras.rec = on_gpu(c) and not c.clipping
+}
+
+# Draws the edges of the raster on the GPU, in the box.
+function flush_gpu(c: ptr<Canvas>, p: ptr<Paint>, rule: i32, xa: i32, ya: i32, xb: i32, yb: i32) -> void {
+    if xb <= xa or yb <= ya or gpu_edges(c, p, xa, ya, xb, yb, rule) {
+        raster_done(&c.ras)
+        return
+    }
+    raster_replay(&c.ras)
+    let out: ptr<f32> = gpu_cover(c, p, xa, ya, xb, yb)
+    let w: i32 = xb - xa
+    let x0: i32 = raster_x0(&c.ras)
+    let x1: i32 = raster_x1(&c.ras)
+    for y in raster_y0(&c.ras) to raster_y1(&c.ras) {
+        raster_row(&c.ras, y, rule, c.cov)
+        if out == null or y < ya or y >= yb {
+            continue
+        }
+        let row: ptr<f32> = &out[(y - ya) * w]
+        for x in xa to xb {
+            if x >= x0 and x < x1 {
+                row[x - xa] = c.cov[x - x0] as f32
+            } else {
+                row[x - xa] = 0.0 as f32
+            }
+        }
+    }
+    raster_done(&c.ras)
 }
 
 # Paints the coverage in the raster with p and empties the raster.
@@ -60,6 +95,10 @@ export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
         yb = c.st.cy1
     }
     ink_add(c, xa, ya, xb, yb)
+    if c.ras.rec {
+        flush_gpu(c, p, rule, xa, ya, xb, yb)
+        return
+    }
     for y in y0 to y1 {
         raster_row(&c.ras, y, rule, c.cov)
         if y < c.st.cy0 or y >= c.st.cy1 or xb <= xa {
@@ -73,6 +112,7 @@ export function canvas_flush(c: ptr<Canvas>, p: ptr<Paint>, rule: i32) -> void {
 # Adds the outline of p to the raster under the current transform, closing every contour.
 export function canvas_add_fill(c: ptr<Canvas>, p: ptr<Path>) -> void {
     let m: Mat = c.st.m
+    pick_raster(c)
     for k in 0 to p.nc {
         let a: i32 = path_first(p, k)
         let b: i32 = path_last(p, k)
@@ -105,6 +145,7 @@ export function draw_path(c: ptr<Canvas>, p: ptr<Path>) -> void {
         canvas_flush(c, &c.st.fill, c.st.rule)
     }
     if c.st.has_stroke and c.st.style.width > 0.0 {
+        pick_raster(c)
         if c.st.dash_n > 0 {
             dash_path(p, &c.tmp, c.dash, c.st.dash_n, c.st.dash_off)
             stroke_path(&c.tmp, c.st.m, &c.st.style, &c.ras)

@@ -11,7 +11,8 @@
 # through the clip and with the current blend. It has no stroke. The sides are combined by how
 # much of each pixel they cover, so edges are as soft as those of a fill.
 
-import .canvas { Canvas, ink_add }
+import .canvas { Canvas, ink_add, on_gpu }
+import .gpu { gpu_cover }
 import .mem { big_new, big_free }
 import .compose { canvas_paint_row }
 import .raster { raster_empty, raster_y0, raster_y1, raster_x0, raster_x1, raster_row, raster_done }
@@ -140,9 +141,14 @@ export function combine_end(c: ptr<Canvas>) -> void {
     ry1 = lower(ry1, c.st.cy1)
     let draws: bool = c.st.has_fill and rx1 > rx0 and ry1 > ry0
     let mut out: ptr<f64> = null
+    let mut cover: ptr<f32> = null
+    let gpu: bool = on_gpu(c)
     if draws {
         ink_add(c, rx0, ry0, rx1, ry1)
         out = calloc((rx1 - rx0 + 4) as i64, 8) as ptr<f64>
+        if gpu {
+            cover = gpu_cover(c, &c.st.fill, rx0, ry0, rx1, ry1)
+        }
     }
     let aw: i32 = c.cax1 - c.cax0
     # Every row of the second side is read, so the raster ends empty.
@@ -175,6 +181,15 @@ export function combine_end(c: ptr<Canvas>) -> void {
                 v = a + b - 2.0 * a * b
             }
             out[x - rx0] = v
+        }
+        if gpu {
+            if cover != null {
+                let row: ptr<f32> = &cover[(y - ry0) * (rx1 - rx0)]
+                for x in 0 to (rx1 - rx0) {
+                    row[x] = out[x] as f32
+                }
+            }
+            continue
         }
         canvas_paint_row(c, &c.st.fill, y, rx0, rx1, out)
     }

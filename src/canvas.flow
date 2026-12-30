@@ -20,6 +20,10 @@ extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
     function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
+    function mural_gpu_open(w: i32, h: i32) -> ptr<void>
+    function mural_gpu_close(g: ptr<void>) -> void
+    function mural_gpu_clear(g: ptr<void>, red: f64, green: f64, blue: f64, alpha: f64) -> void
+    function mural_gpu_sync(g: ptr<void>, px: ptr<u8>, write: i32) -> void
 }
 
 const STACK_DEPTH: i32 = 32
@@ -100,7 +104,9 @@ export struct Canvas {
     ix1: i32,
     iy1: i32,
     ink_stack: ptr<i32>,
-    layer_dirty: bool
+    layer_dirty: bool,
+    # The canvas on the GPU, from native/mural_gpu.m, or null.
+    gpu: ptr<void>
 }
 
 function state_default(scale: f64, pw: i32, ph: i32) -> CanvasState {
@@ -179,7 +185,8 @@ export function canvas_new(w: i32, h: i32, scale: f64) -> Canvas {
         ix1: pw,
         iy1: ph,
         ink_stack: calloc(32, 4) as ptr<i32>,
-        layer_dirty: false
+        layer_dirty: false,
+        gpu: null
     }
 }
 
@@ -187,6 +194,10 @@ export function canvas_free(c: ptr<Canvas>) -> void {
     if c.layer_depth > 0 {
         c.s.px = c.layer_base
         c.layer_depth = 0
+    }
+    if c.gpu != null {
+        mural_gpu_close(c.gpu)
+        c.gpu = null
     }
     c.layer_mem = big_free(c.layer_mem)
     c.layer_tmp = big_free(c.layer_tmp)
@@ -212,7 +223,38 @@ export function canvas_free(c: ptr<Canvas>) -> void {
     }
 }
 
-# Says that every pixel may have been written. Effects that work on the whole picture call this.
+# Moves the drawing of shapes to the GPU. The picture starts empty. Returns false where there is
+# no Apple GPU, and the canvas goes on drawing on the CPU with the same calls.
+export function canvas_gpu(c: ptr<Canvas>) -> bool {
+    if c.gpu == null and c.layer_depth == 0 {
+        c.gpu = mural_gpu_open(c.s.w, c.s.h)
+    }
+    return c.gpu != null
+}
+
+# True when drawing goes to the GPU now. The sheet of a layer is drawn on the CPU, and `layer_end`
+# puts it on the picture on the GPU.
+export function on_gpu(c: ptr<Canvas>) -> bool {
+    return c.gpu != null and c.layer_depth == 0
+}
+
+# The picture as a surface, with everything drawn so far. For saving a file or reading pixels.
+export function canvas_picture(c: ptr<Canvas>) -> ptr<Surface> {
+    if on_gpu(c) {
+        mural_gpu_sync(c.gpu, c.s.px, 0)
+    }
+    return &c.s
+}
+
+# Call before changing pixels in c.s.px directly. Effects that work on the whole picture do.
+export function canvas_edit(c: ptr<Canvas>) -> void {
+    if on_gpu(c) {
+        mural_gpu_sync(c.gpu, c.s.px, 1)
+    }
+    ink_all(c)
+}
+
+# Says that every pixel may have been written.
 export function ink_all(c: ptr<Canvas>) -> void {
     c.ix0 = 0
     c.iy0 = 0
@@ -333,19 +375,27 @@ export function begin_frame(c: ptr<Canvas>) -> void {
 
 # Fills the whole picture with one colour, whatever the transform and the clip.
 export function background(c: ptr<Canvas>, color: i32) -> void {
-    surface_clear(&c.s, color, 1.0)
+    if on_gpu(c) {
+        mural_gpu_clear(c.gpu, (((color >> 16) & 255) as f64) / 255.0, (((color >> 8) & 255) as f64) / 255.0, ((color & 255) as f64) / 255.0, 1.0)
+    } else {
+        surface_clear(&c.s, color, 1.0)
+    }
     ink_all(c)
 }
 
 # Makes the whole picture transparent.
 export function erase_all(c: ptr<Canvas>) -> void {
-    surface_clear(&c.s, 0, 0.0)
+    if on_gpu(c) {
+        mural_gpu_clear(c.gpu, 0.0, 0.0, 0.0, 0.0)
+    } else {
+        surface_clear(&c.s, 0, 0.0)
+    }
     ink_all(c)
 }
 
 # The pixel at x, y of the picture as 0xAARRGGBB. x and y count pixels of the picture.
 export function pixel(c: ptr<Canvas>, x: i32, y: i32) -> u32 {
-    return surface_get(&c.s, x, y)
+    return surface_get(canvas_picture(c), x, y)
 }
 
 # ---- state ----------------------------------------------------------------------------------------

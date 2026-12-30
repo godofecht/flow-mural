@@ -1,0 +1,333 @@
+# Draws each scene on a CPU canvas and on a GPU canvas and compares the pixels. Where there is no
+# Apple GPU the scenes have nothing to compare with and the tests end at once.
+import mural.canvas { Canvas, canvas_new, canvas_free, canvas_gpu, canvas_picture, background, erase_all, fill, fill_a, fill_with, stroke, stroke_with, no_fill, no_stroke, stroke_width, save, restore, translate, rotate, scale, opacity, blend_mode, fill_rule, pixel }
+import mural.raster { FILL_EVENODD, FILL_NONZERO }
+import mural.shapes { circle, rect, line, ellipse, ring, star, begin_path, line_to, move_to, end_path }
+import mural.gradients { linear, radial, conic }
+import mural.paint { Gradient, stop, SPREAD_REPEAT, SPREAD_REFLECT }
+import mural.surface { Surface, surface_new, surface_free }
+import mural.image { image }
+import mural.clip { begin_clip, end_clip, clip_rect }
+import mural.combine { combine_begin, combine_with, combine_end, OP_SUBTRACT }
+import mural.layer { layer_begin, layer_end_with, layer_end_shadow }
+import mural.blend { BLEND_MULTIPLY, BLEND_LUMINOSITY }
+import mural.fx { blur }
+
+extern {
+    function printf(fmt: string, ...) -> i32
+    function sin(x: f64) -> f64
+    function mural_gpu_drawn() -> i32
+}
+
+# The largest difference in any channel between the two canvases.
+function worst(a: ptr<Canvas>, b: ptr<Canvas>) -> i32 {
+    let p: ptr<Surface> = canvas_picture(a)
+    let q: ptr<Surface> = canvas_picture(b)
+    let mut most: i32 = 0
+    for i in 0 to (p.w * p.h * 4) {
+        let mut d: i32 = (p.px[i] as i32) - (q.px[i] as i32)
+        if d < 0 {
+            d = -d
+        }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+# Runs a scene on both and gives the largest difference, or 0 without a GPU.
+function compare(draw: (ptr<Canvas>) -> void, shapes: i32) -> i32 {
+    let mut g: Canvas = canvas_new(160, 120, 2.0)
+    if not canvas_gpu(&g) {
+        canvas_free(&g)
+        return 0
+    }
+    let mut c: Canvas = canvas_new(160, 120, 2.0)
+    let before: i32 = mural_gpu_drawn()
+    draw(&c)
+    draw(&g)
+    let mut d: i32 = worst(&c, &g)
+    if mural_gpu_drawn() - before < shapes {
+        printf("only %d shapes went to the GPU\n", mural_gpu_drawn() - before)
+        d = 1000
+    }
+    if d > 1 {
+        printf("largest difference %d\n", d)
+    }
+    canvas_free(&c)
+    canvas_free(&g)
+    return d
+}
+
+function outlines(c: ptr<Canvas>) -> void {
+    c.background(0x182030)
+    c.no_stroke()
+    c.fill(0xe84a8a)
+    c.circle(50.0, 50.0, 31.3)
+    c.fill_a(0x40c0ff, 0.6)
+    c.rect(40.3, 30.7, 70.2, 50.1)
+    c.save()
+    c.translate(110.0, 70.0)
+    c.rotate(0.4)
+    c.fill_a(0xffe070, 0.8)
+    c.rect(-20.0, -14.0, 40.0, 28.0)
+    c.restore()
+    c.no_fill()
+    c.stroke(0xffffff)
+    c.stroke_width(3.0)
+    c.line(5.0, 110.0, 155.0, 8.0)
+    c.ellipse(80.0, 60.0, 74.0, 50.0)
+    # Past every side of the picture.
+    c.circle(0.0, 0.0, 40.0)
+    c.circle(160.0, 120.0, 50.0)
+}
+
+test "outlines, strokes and see-through fills match the CPU" {
+    expect compare(outlines, 7) <= 1
+}
+
+function gradients(c: ptr<Canvas>) -> void {
+    c.background(0x000000)
+    c.no_stroke()
+    let a: ptr<Gradient> = c.linear(10.0, 10.0, 70.0, 40.0)
+    a.stop(0.0, 0xff3060, 1.0).stop(0.5, 0x20ffa0, 0.4).stop(1.0, 0x3050ff, 1.0)
+    a.spread = SPREAD_REFLECT
+    c.fill_with(a)
+    c.rect(4.0, 4.0, 90.0, 50.0)
+    let b: ptr<Gradient> = c.radial(120.0, 40.0, 4.0, 12.0)
+    b.stop(0.0, 0xffffff, 1.0).stop(1.0, 0x803010, 0.7)
+    b.spread = SPREAD_REPEAT
+    c.fill_with(b)
+    c.circle(120.0, 40.0, 33.0)
+    c.save()
+    c.rotate(0.1)
+    c.fill_with(c.conic(70.0, 80.0, 0.5).stop(0.0, 0xffcc00, 1.0).stop(1.0, 0x0033ff, 1.0))
+    c.ellipse(70.0, 80.0, 60.0, 28.0)
+    c.restore()
+}
+
+test "gradients of each kind and spread match the CPU" {
+    # Where a gradient wraps, a pixel can fall on the other side of the seam, so a few may differ
+    # by much. All the others may differ by one step.
+    expect compare_loose(gradients, 3, 40)
+}
+
+# Like `compare`, and lets a few pixels differ by any amount.
+function compare_loose(draw: (ptr<Canvas>) -> void, shapes: i32, few: i32) -> bool {
+    let mut g: Canvas = canvas_new(160, 120, 2.0)
+    if not canvas_gpu(&g) {
+        canvas_free(&g)
+        return true
+    }
+    let mut c: Canvas = canvas_new(160, 120, 2.0)
+    let before: i32 = mural_gpu_drawn()
+    draw(&c)
+    draw(&g)
+    let p: ptr<Surface> = canvas_picture(&c)
+    let q: ptr<Surface> = canvas_picture(&g)
+    let mut off: i32 = 0
+    for i in 0 to (p.w * p.h) {
+        let mut far: bool = false
+        for k in 0 to 4 {
+            let d: i32 = (p.px[i * 4 + k] as i32) - (q.px[i * 4 + k] as i32)
+            if d > 2 or d < -2 {
+                far = true
+            }
+        }
+        if far {
+            off = off + 1
+        }
+    }
+    let sent: i32 = mural_gpu_drawn() - before
+    canvas_free(&c)
+    canvas_free(&g)
+    if off > few or sent < shapes {
+        printf("%d pixels differ, %d shapes went to the GPU\n", off, sent)
+        return false
+    }
+    return true
+}
+
+let mut the_mode: i32 = 0
+
+function blended(c: ptr<Canvas>) -> void {
+    c.erase_all()
+    c.no_stroke()
+    c.fill(0x3a80c8)
+    c.rect(0.0, 0.0, 90.0, 120.0)
+    c.fill_a(0xd0a030, 0.5)
+    c.rect(60.0, 0.0, 60.0, 120.0)
+    c.blend_mode(the_mode)
+    c.fill(0xc05a20)
+    c.circle(60.0, 40.0, 34.0)
+    c.fill_a(0x50d080, 0.6)
+    c.opacity(0.7)
+    c.circle(105.0, 80.0, 36.0)
+}
+
+test "every blend mode matches the CPU" {
+    for m in 0 to (BLEND_LUMINOSITY + 1) {
+        the_mode = m
+        let d: i32 = compare(blended, 4)
+        if d > 2 {
+            printf("blend mode %d\n", m)
+        }
+        expect d <= 2
+    }
+}
+
+function clipped(c: ptr<Canvas>) -> void {
+    c.background(0x101010)
+    c.no_stroke()
+    c.save()
+    c.begin_clip()
+    c.circle(60.0, 60.0, 45.0)
+    c.end_clip()
+    c.fill(0x30a0f0)
+    c.rect(0.0, 0.0, 160.0, 70.0)
+    c.save()
+    c.begin_clip()
+    c.star(70.0, 60.0, 14.0, 40.0, 5, 0.2)
+    c.end_clip()
+    c.fill(0xf0e040)
+    c.rect(0.0, 0.0, 160.0, 120.0)
+    c.restore()
+    c.restore()
+    # The same clip level again, with another shape.
+    c.save()
+    c.begin_clip()
+    c.circle(130.0, 90.0, 20.0)
+    c.end_clip()
+    c.fill(0xff5050)
+    c.rect(100.0, 60.0, 60.0, 60.0)
+    c.restore()
+    c.save()
+    c.clip_rect(100.0, 5.0, 40.0, 30.0)
+    c.fill(0xffffff)
+    c.circle(105.0, 20.0, 22.0)
+    c.restore()
+}
+
+test "clips inside clips match the CPU" {
+    expect compare(clipped, 4) <= 1
+}
+
+function layered(c: ptr<Canvas>) -> void {
+    c.background(0xe8e4dc)
+    c.no_stroke()
+    c.layer_begin()
+    c.fill(0x2040a0)
+    c.circle(50.0, 50.0, 30.0)
+    c.fill(0xa04020)
+    c.circle(70.0, 60.0, 30.0)
+    c.layer_end_with(0.5, BLEND_MULTIPLY)
+    c.layer_begin()
+    c.fill(0xffffff)
+    c.rect(90.0, 60.0, 50.0, 40.0)
+    c.layer_end_shadow(3.0, 5.0, 8.0, 0x000000, 0.5)
+    c.fill(0x20a060)
+    c.circle(100.0, 30.0, 12.0)
+}
+
+test "layers and shadows match the CPU" {
+    expect compare(layered, 4) <= 1
+}
+
+function mixed_scene(c: ptr<Canvas>) -> void {
+    c.background(0x203040)
+    c.no_stroke()
+    c.fill(0xffd040)
+    c.combine_begin()
+    c.circle(50.0, 50.0, 30.0)
+    c.combine_with(OP_SUBTRACT)
+    c.circle(65.0, 45.0, 26.0)
+    c.combine_end()
+    c.blur(6.0)
+    # Drawn on the GPU again, over what the effect left on the CPU.
+    c.fill(0x60ffc0)
+    c.fill_rule(FILL_EVENODD)
+    # A star drawn in one line that crosses itself, so its middle is a hole.
+    c.begin_path()
+    for i in 0 to 5 {
+        let t: f64 = (i as f64) * 2.5132741228718345
+        c.line_to(110.0 + 40.0 * sin(t), 60.0 - 40.0 * sin(t + 1.5707963267948966))
+    }
+    c.end_path()
+    c.fill_rule(FILL_NONZERO)
+    c.ring(110.0, 60.0, 10.0, 18.0, 0.0, 4.0)
+}
+
+test "combined shapes, effects and even-odd fills match the CPU" {
+    expect compare(mixed_scene, 3) <= 1
+}
+
+function pictures(c: ptr<Canvas>) -> void {
+    let mut img: Surface = surface_new(9, 7)
+    for i in 0 to (9 * 7) {
+        img.px[i * 4] = ((i * 37) & 255) as u8
+        img.px[i * 4 + 1] = ((i * 91) & 255) as u8
+        img.px[i * 4 + 2] = ((i * 13) & 255) as u8
+        img.px[i * 4 + 3] = 255
+    }
+    c.background(0x000000)
+    c.no_stroke()
+    c.save()
+    c.rotate(0.15)
+    c.opacity(0.8)
+    c.image(&img, 20.0, 5.0, 110.0, 80.0)
+    c.restore()
+    c.image(&img, 100.0, 80.0, 9.0, 7.0)
+    surface_free(&img)
+}
+
+test "pictures match the CPU" {
+    expect compare(pictures, 2) <= 1
+}
+
+function dense(c: ptr<Canvas>) -> void {
+    c.background(0x0a0c12)
+    c.no_fill()
+    c.stroke(0x70e0ff)
+    c.stroke_width(1.2)
+    c.begin_path()
+    for i in 0 to 1500 {
+        let x: f64 = 4.0 + (i as f64) * 0.1
+        let y: f64 = 60.0 + 50.0 * sin((i as f64) * 0.9)
+        if i == 0 {
+            c.move_to(x, y)
+        } else {
+            c.line_to(x, y)
+        }
+    }
+    c.end_path()
+    # Long edges on many rows: past the limit, this one is covered on the CPU.
+    c.no_stroke()
+    c.fill_a(0xff8040, 0.5)
+    c.fill_rule(FILL_EVENODD)
+    c.begin_path()
+    for i in 0 to 400 {
+        let x: f64 = if (i & 1) == 0 { 2.0 + (i as f64) * 0.2 } else { 158.0 - (i as f64) * 0.2 }
+        c.line_to(x, if (i & 2) == 0 { 3.0 } else { 117.0 })
+    }
+    c.end_path()
+}
+
+test "a path of many edges matches the CPU" {
+    expect compare(dense, 2) <= 1
+}
+
+function many(c: ptr<Canvas>) -> void {
+    c.background(0x000000)
+    c.no_stroke()
+    # More shapes than one atlas and one buffer hold.
+    for i in 0 to 1200 {
+        c.fill_with(c.linear(0.0, 0.0, 160.0, 120.0).stop(0.0, (i * 7919) & 0xffffff, 1.0).stop(1.0, (i * 104729) & 0xffffff, 0.3))
+        c.circle(((i * 37) % 160) as f64, ((i * 53) % 120) as f64, 6.0 + ((i % 13) as f64))
+    }
+}
+
+test "more shapes than one batch holds match the CPU" {
+    # A thousand see-through fills on top of each other add up their rounding.
+    expect compare(many, 1200) <= 8
+}

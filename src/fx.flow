@@ -3,7 +3,7 @@
 # pixelate. Each one changes the picture of a Canvas in place. Lengths are in points. Call them
 # after the drawing they should apply to.
 
-import .canvas { Canvas, canvas_scratch, ink_all }
+import .canvas { Canvas, canvas_scratch, canvas_edit }
 import .fx_blur { blur_pixels, shrink, grow }
 
 extern {
@@ -16,7 +16,7 @@ extern {
 }
 
 export function blur(c: ptr<Canvas>, radius: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let sigma: f64 = radius * c.scale * 0.5
     if sigma < 0.5 {
         return
@@ -42,7 +42,7 @@ export function blur(c: ptr<Canvas>, radius: f64) -> void {
 # Makes bright parts glow. Pixels brighter than `threshold` (0 to 1) spread light over `radius`
 # points, and `intensity` scales the light that is added.
 export function bloom(c: ptr<Canvas>, threshold: f64, intensity: f64, radius: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let qw: i32 = w / 4
@@ -103,7 +103,7 @@ export function bloom(c: ptr<Canvas>, threshold: f64, intensity: f64, radius: f6
 # dimmed by `fade` (0 to 1). Called at the start of a frame it turns what was drawn before into
 # a tunnel or a swirl behind the new drawing.
 export function feedback(c: ptr<Canvas>, zoom: f64, angle: f64, fade: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let src: ptr<u8> = canvas_scratch(c, 0)
@@ -146,7 +146,7 @@ export function feedback(c: ptr<Canvas>, zoom: f64, angle: f64, fade: f64) -> vo
 
 # Shifts red one way and blue the other by `amount` points along `angle`.
 export function chromatic(c: ptr<Canvas>, amount: f64, angle: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let src: ptr<u8> = canvas_scratch(c, 0)
@@ -193,7 +193,7 @@ export function chromatic(c: ptr<Canvas>, amount: f64, angle: f64) -> void {
 
 # Replaces the picture with squares of `size` points, each the average of what it covers.
 export function pixelate(c: ptr<Canvas>, size: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let px: ptr<u8> = c.s.px

@@ -121,6 +121,7 @@ puts it on a layer. Each named value of the sketch is an input that variables an
 | `sets`, `music` | Radio buttons, a slider with two ends, a piano keyboard and an envelope with handles |
 | `viz`, `panel` | Meter, scope, spectrum bars, a panel of named values |
 | `sketch`, `window`, `embed` | The sketch loop, pointer and keys, named values, the window, the C interface |
+| `gpu` | Hands outlines, paints and clips to the Metal canvas |
 | `mem` | Large buffers on pages of their own, which return to the system when freed |
 
 Pixels stay between frames in the window, in a recording and in a host. A recording is the same
@@ -155,7 +156,7 @@ The target is [mgfx](https://github.com/olilarkin/mgfx) 0.0.4. This table is the
 | Node graph editor, waveform editor | Missing |
 | WebView, dialogs, popup menus | A dropdown menu. The rest is missing |
 | Web export, screensaver | Missing |
-| GPU canvas | The window shows each frame through Metal on macOS (`gfx_present_gpu` in Flow). Shapes are still drawn on the CPU |
+| GPU canvas | Shapes, gradients, pictures, clips and all blend modes are drawn with Metal in a window on Apple silicon. Layer contents, shape clips, combined shapes and effects are worked out on the CPU. Elsewhere all drawing is on the CPU |
 
 Where it differs from mgfx by design:
 
@@ -180,9 +181,22 @@ silicon laptop, across runs:
 
 The MLIR backend runs the same scenes in 6 to 17 ms (`flow run --backend=mlir`).
 
-In a window the finished frame goes to the screen through Metal. `flow gfx bench/present.flow`
-shows 240 frames as fast as it can. At 3024 by 1836 pixels a frame takes 8.3 ms, which is the pace
-of a 120 Hz display. With `FLOW_GFX_PRESENT=cpu`, the CoreGraphics copy, it takes 14 ms or more,
+In a window of a million pixels or more on Apple silicon, shapes are drawn on the GPU. `flow gfx
+bench/shapes.flow` draws 60 large circles, 15 of them with a gradient, and 8 curves of 400 points,
+at 3024 by 1836 pixels:
+
+| Canvas | Milliseconds a frame |
+| --- | --- |
+| GPU | 8.3, the pace of a 120 Hz display |
+| CPU (`MURAL_CANVAS=cpu`) | 93 |
+| GPU, with bloom and a vignette | 45 |
+| CPU, with bloom and a vignette | 136 |
+
+An effect reads the picture back to the CPU and sends it again. The two canvases agree to within
+one step of a color channel on the nine examples that were compared. A recording and a sketch
+inside a host draw on the CPU. `MURAL_CANVAS=gpu` draws a recording on the GPU too.
+
+`flow gfx bench/present.flow` shows 240 frames as fast as it can, also in 8.3 ms a frame. With `FLOW_GFX_PRESENT=cpu`, the CoreGraphics copy, it takes 14 ms or more,
 and the process holds about 140 MB more.
 
 ## Memory
@@ -208,7 +222,7 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              130 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI and memory
+flow test              139 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory and the GPU against the CPU
 flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it

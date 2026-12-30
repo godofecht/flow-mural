@@ -2,7 +2,7 @@
 # Effects that change each pixel by its own colour and place: grade, vignette, grain, CRT,
 # posterize and invert. They treat the picture as opaque, which a sketch with a background is.
 
-import .canvas { Canvas, canvas_scratch, ink_all }
+import .canvas { Canvas, canvas_scratch, canvas_edit }
 
 extern {
     function memcpy(d: ptr<void>, s: ptr<void>, n: i64) -> ptr<void>
@@ -32,7 +32,7 @@ function hash_u(x: i32, y: i32, seed: i32) -> i32 {
 # Colour correction. brightness is added (-1 to 1, 0 is neutral). contrast, saturation and gamma
 # are factors with 1 neutral. temperature goes from -1 (cool) to 1 (warm).
 export function grade(c: ptr<Canvas>, brightness: f64, contrast: f64, saturation: f64, gamma: f64, temperature: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let n: i32 = c.s.w * c.s.h
     let px: ptr<u8> = c.s.px
     let lut: ptr<u8> = canvas_scratch(c, 0)
@@ -95,7 +95,7 @@ export function grade(c: ptr<Canvas>, brightness: f64, contrast: f64, saturation
 # Darkens the corners. `radius` is where the darkening starts (1 is the corner, 0 the middle),
 # `softness` how far it takes to reach full strength and `intensity` how dark it gets, 0 to 1.
 export function vignette(c: ptr<Canvas>, intensity: f64, radius: f64, softness: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let px: ptr<u8> = c.s.px
@@ -131,7 +131,7 @@ export function vignette(c: ptr<Canvas>, intensity: f64, radius: f64, softness: 
 # Film grain. `time` picks the pattern, so pass the sketch time for grain that moves and a
 # constant for grain that stays. `colored` gives each channel its own noise.
 export function grain(c: ptr<Canvas>, intensity: f64, time: f64, colored: bool) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let px: ptr<u8> = c.s.px
@@ -161,7 +161,7 @@ export function grain(c: ptr<Canvas>, intensity: f64, time: f64, colored: bool) 
 
 # Reduces each channel to `levels` steps.
 export function posterize(c: ptr<Canvas>, levels: i32) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let n: i32 = c.s.w * c.s.h
     let px: ptr<u8> = c.s.px
     let mut l: i32 = levels
@@ -178,7 +178,7 @@ export function posterize(c: ptr<Canvas>, levels: i32) -> void {
 }
 
 export function invert(c: ptr<Canvas>) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let n: i32 = c.s.w * c.s.h
     let px: ptr<u8> = c.s.px
     for i in 0 to n {
@@ -193,7 +193,7 @@ export function invert(c: ptr<Canvas>) -> void {
 # bulging screen, colour fringes toward the edge, dark corners, a flicker and noise. `time`
 # drives the flicker and the noise.
 export function crt(c: ptr<Canvas>, scanlines: f64, curvature: f64, fringe: f64, corners: f64, flicker: f64, noise: f64, time: f64) -> void {
-    ink_all(c)
+    canvas_edit(c)
     let w: i32 = c.s.w
     let h: i32 = c.s.h
     let src: ptr<u8> = canvas_scratch(c, 0)

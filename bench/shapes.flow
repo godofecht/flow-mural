@@ -1,0 +1,68 @@
+# How long a frame of many shapes takes in a window, drawn on the GPU or on the CPU.
+# GPU:  flow gfx bench/shapes.flow
+# CPU:  MURAL_CANVAS=cpu flow gfx bench/shapes.flow
+# FLOW_GFX_HIDDEN=1 keeps the window off the screen.
+import mural.sketch { Sketch }
+import mural.window { sketch_open, frame, frame_rate, gpu_frames, quit }
+import mural.canvas { Canvas, background, fill_a, fill_with, no_fill, no_stroke, stroke, stroke_width }
+import mural.gradients { radial }
+import mural.paint { stop }
+import mural.shapes { circle, begin_path, line_to, end_path }
+
+extern {
+    function printf(fmt: string, ...) -> i32
+    function clock_gettime_nsec_np(clock: i32) -> i64
+    function sin(x: f64) -> f64
+}
+
+const FRAMES: i32 = 200
+
+function now_ms() -> f64 {
+    return (clock_gettime_nsec_np(4) as f64) / 1000000.0
+}
+
+function main() -> i32 {
+    let mut s: Sketch = sketch_open(1280, 800, "Shapes")
+    frame_rate(&s, 1000)
+    let mut n: i32 = 0
+    let mut start: f64 = 0.0
+    let mut drawing: f64 = 0.0
+    while frame(&s) {
+        let c: ptr<Canvas> = &s.c
+        let t0: f64 = now_ms()
+        c.background(0x10121a)
+        c.no_stroke()
+        for i in 0 to 60 {
+            let x: f64 = c.w * (0.5 + 0.45 * sin((n as f64) * 0.02 + (i as f64) * 1.7))
+            let y: f64 = c.h * (0.5 + 0.45 * sin((n as f64) * 0.03 + (i as f64) * 2.3))
+            if i % 4 == 0 {
+                c.fill_with(c.radial(x, y, 0.0, 120.0).stop(0.0, 0xffd080, 0.8).stop(1.0, 0xe04080, 0.0))
+            } else {
+                c.fill_a(0x4080ff, 0.3)
+            }
+            c.circle(x, y, 120.0)
+        }
+        c.no_fill()
+        c.stroke(0xffffff)
+        c.stroke_width(2.0)
+        for k in 0 to 8 {
+            c.begin_path()
+            for i in 0 to 400 {
+                c.line_to(c.w * (i as f64) / 400.0, c.h * 0.5 + 200.0 * sin((i as f64) * 0.05 + (k as f64) + (n as f64) * 0.05))
+            }
+            c.end_path()
+        }
+        drawing = drawing + now_ms() - t0
+        n = n + 1
+        if n == 20 {
+            start = now_ms()
+            drawing = 0.0
+        }
+        if n == FRAMES + 20 {
+            let each: f64 = (now_ms() - start) / (FRAMES as f64)
+            printf("%d x %d pixels, %d of %d frames through the GPU, %.2f ms a frame, %.2f ms of it in the draw calls\n", c.s.w, c.s.h, gpu_frames(&s), n, each, drawing / (FRAMES as f64))
+            quit(&s)
+        }
+    }
+    return 0
+}

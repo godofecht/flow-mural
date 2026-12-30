@@ -20,20 +20,48 @@ import "stdlib/gfx.flow"
 import "stdlib/gfx_gpu.flow"
 import .sketch { Sketch, sketch_new, sketch_step, sketch_resize, K_TAB }
 import .surface { surface_to_rgb }
+import .canvas { canvas_gpu, canvas_picture }
 import .panel { panel_draw }
 import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function usleep(us: i32) -> i32
+    function getenv(name: string) -> string
+    function strcmp(a: string, b: string) -> i32
+    function mural_gpu_present(g: ptr<void>) -> ptr<void>
+    function mural_gpu_shown() -> i32
+}
+
+# Flow's window takes frames of at least this many pixels through Metal. A smaller picture is
+# drawn on the CPU, which is quick at that size.
+const GPU_PIXELS: i64 = 1000000
+
+# Chooses where shapes are drawn, for the size the canvas has now. In a window that is the GPU.
+# A recording draws on the CPU, so its pixels are the same on every machine. MURAL_CANVAS=cpu or
+# MURAL_CANVAS=gpu decides it for both.
+function pick_canvas(s: ptr<Sketch>) -> void {
+    let g: Gfx = Gfx { ctx: s.window }
+    # Frames go to the screen through Metal where the window has it. FLOW_GFX_PRESENT=cpu
+    # keeps the CPU copy.
+    let metal: bool = gfx_present_gpu(g, true)
+    let said: string = getenv("MURAL_CANVAS")
+    let mut want: bool = metal and s.live and (s.c.s.w as i64) * (s.c.s.h as i64) >= GPU_PIXELS
+    if (said as ptr<u8>) != null {
+        if strcmp(said, "cpu") == 0 {
+            want = false
+        } elif strcmp(said, "gpu") == 0 {
+            want = true
+        }
+    }
+    if want and canvas_gpu(&s.c) and metal {
+        gfx_set_present_hook(g, mural_gpu_present(s.c.gpu), null)
+    }
 }
 
 # Opens a window of w by h points.
 export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
     let g: Gfx = gfx_open_hidpi(w, h, title, 0)
-    # Frames go to the screen through Metal where the window has it. FLOW_GFX_PRESENT=cpu
-    # keeps the CPU copy.
-    let _gpu: bool = gfx_present_gpu(g, true)
     let m: GfxMetrics = gfx_metrics(g)
     let mut scale: f64 = m.scale
     if scale < 1.0 {
@@ -46,6 +74,7 @@ export function sketch_open(w: i32, h: i32, title: string) -> Sketch {
     usleep(3000)
     s.live = gfx_time_ms(g) > before
     s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
+    pick_canvas(&s)
     return s
 }
 
@@ -60,7 +89,13 @@ export function frame(s: ptr<Sketch>) -> bool {
         if s.panel {
             panel_draw(s)
         }
-        surface_to_rgb(&s.c.s, s.rgb)
+        # The GPU canvas shows itself, and the window needs no copy of the pixels. When the last
+        # frame did not go that way, this one is copied.
+        let shown: i32 = mural_gpu_shown()
+        if s.c.gpu == null or shown == s.shown {
+            surface_to_rgb(canvas_picture(&s.c), s.rgb)
+        }
+        s.shown = shown
         gfx_blit_rgb(g, 0, 0, s.c.s.w, s.c.s.h, s.rgb)
         gfx_present(g)
         gfx_wait_frame(g, s.fps)
@@ -79,6 +114,7 @@ export function frame(s: ptr<Sketch>) -> bool {
         let ph: i32 = ((m.height as f64) / m.scale + 0.5) as i32
         sketch_resize(s, pw, ph, m.scale)
         s.rgb = big_new((s.c.s.w as i64) * (s.c.s.h as i64) * 3)
+        pick_canvas(s)
     }
     let now: f64 = gfx_time_ms(g)
     if s.start_ms < 0.0 {
@@ -116,6 +152,9 @@ export function run(w: i32, h: i32, title: string, draw: (ptr<Sketch>) -> void) 
 export function gpu_frames(s: ptr<Sketch>) -> i32 {
     if s.window == null {
         return 0
+    }
+    if s.c.gpu != null {
+        return mural_gpu_shown()
     }
     return gfx_gpu_frames(Gfx { ctx: s.window })
 }

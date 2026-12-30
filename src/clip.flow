@@ -26,6 +26,7 @@ extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function memset(p: ptr<void>, v: i32, n: i64) -> ptr<void>
     function floor(x: f64) -> f64
+    function mural_gpu_mask(g: ptr<void>, level: i32) -> void
 }
 
 # How many shape clips can sit inside each other. A deeper one is ignored.
@@ -75,6 +76,9 @@ export function end_clip(c: ptr<Canvas>) -> void {
         }
     }
     raster_done(&c.ras)
+    if c.gpu != null {
+        mural_gpu_mask(c.gpu, level)
+    }
     c.mask_depth = level + 1
     c.st.mask = level + 1
 }

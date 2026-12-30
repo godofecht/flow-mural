@@ -6,12 +6,15 @@
 #
 # Edges left of the picture still count toward the winding, so they are moved onto column 0. Edges
 # right of the picture are moved onto the last column, where they change nothing that is drawn.
+#
+# With `rec` set the edges are kept in a list for the GPU, and the buffer is left alone.
 
 import .mem { big_new, big_free }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
+    function realloc(p: ptr<void>, n: i64) -> ptr<void>
     function floor(x: f64) -> f64
     function ceil(x: f64) -> f64
 }
@@ -27,18 +30,35 @@ export struct Raster {
     bx0: i32,
     by0: i32,
     bx1: i32,
-    by1: i32
+    by1: i32,
+    rec: bool,
+    edges: ptr<f32>,
+    ne: i32,
+    room: i32,
+    open: bool,
+    first: i32,
+    sx: f64,
+    sy: f64,
+    far: f64
 }
+
+# Numbers for each edge in the list: both ends, and the right side of its outline.
+export const EDGE: i32 = 5
+const FAR: f64 = 1000000000.0
 
 export function raster_new(w: i32, h: i32) -> Raster {
     let stride: i32 = w + 2
     let a: ptr<f32> = big_new((stride as i64) * ((h + 1) as i64) * 4) as ptr<f32>
-    return Raster { acc: a, w: w, h: h, stride: stride, bx0: w, by0: h, bx1: 0, by1: 0 }
+    return Raster { acc: a, w: w, h: h, stride: stride, bx0: w, by0: h, bx1: 0, by1: 0, rec: false, edges: null, ne: 0, room: 0, open: false, first: 0, sx: 0.0, sy: 0.0, far: 0.0 }
 }
 
 export function raster_free(r: ptr<Raster>) -> void {
     big_free(r.acc as ptr<u8>)
     r.acc = null
+    free(r.edges as ptr<void>)
+    r.edges = null
+    r.room = 0
+    r.ne = 0
 }
 
 # True when no edge has been added since the last sweep.
@@ -139,8 +159,92 @@ function ras_seg(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
     }
 }
 
+function least(a: f64, b: f64) -> f64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+function most(a: f64, b: f64) -> f64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+# Adds an edge to the list. Edges come one outline after the other, so an edge that ends where
+# the outline began closes it, and its right side is known.
+function keep_edge(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
+    if not r.open {
+        r.open = true
+        r.first = r.ne
+        r.sx = ax
+        r.sy = ay
+        r.far = ax
+    }
+    r.far = most(r.far, most(ax, bx))
+    let top: f64 = least(ay, by)
+    let low: f64 = most(ay, by)
+    if top != low and low > 0.0 and top < (r.h as f64) {
+        if r.ne == r.room {
+            let mut n: i32 = r.room * 2
+            if n == 0 {
+                n = 256
+            }
+            r.edges = realloc(r.edges as ptr<void>, (n as i64) * (EDGE as i64) * 4) as ptr<f32>
+            r.room = n
+        }
+        let e: ptr<f32> = &r.edges[r.ne * EDGE]
+        e[0] = ax as f32
+        e[1] = ay as f32
+        e[2] = bx as f32
+        e[3] = by as f32
+        e[4] = FAR as f32
+        r.ne = r.ne + 1
+        let w: f64 = r.w as f64
+        let x0: i32 = floor(least(most(least(ax, bx), 0.0), w)) as i32
+        let x1: i32 = ceil(least(most(most(ax, bx), 0.0), w)) as i32
+        let y0: i32 = floor(most(top, 0.0)) as i32
+        let y1: i32 = ceil(least(low, r.h as f64)) as i32
+        if x0 < r.bx0 {
+            r.bx0 = x0
+        }
+        if x1 > r.bx1 {
+            r.bx1 = x1
+        }
+        if y0 < r.by0 {
+            r.by0 = y0
+        }
+        if y1 > r.by1 {
+            r.by1 = y1
+        }
+    }
+    if bx == r.sx and by == r.sy {
+        for i in r.first to r.ne {
+            r.edges[i * EDGE + 4] = r.far as f32
+        }
+        r.open = false
+    }
+}
+
+# Puts the edges of the list into the buffer, for a shape that is covered on the CPU after all.
+export function raster_replay(r: ptr<Raster>) -> void {
+    let n: i32 = r.ne
+    raster_done(r)
+    r.rec = false
+    for i in 0 to n {
+        let e: ptr<f32> = &r.edges[i * EDGE]
+        raster_line(r, e[0] as f64, e[1] as f64, e[2] as f64, e[3] as f64)
+    }
+}
+
 # Adds one edge from a to b in device pixels.
 export function raster_line(r: ptr<Raster>, ax: f64, ay: f64, bx: f64, by: f64) -> void {
+    if r.rec {
+        keep_edge(r, ax, ay, bx, by)
+        return
+    }
     if ay == by {
         return
     }
@@ -244,4 +348,6 @@ export function raster_done(r: ptr<Raster>) -> void {
     r.by0 = r.h
     r.bx1 = 0
     r.by1 = 0
+    r.ne = 0
+    r.open = false
 }

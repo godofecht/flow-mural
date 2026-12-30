@@ -1,0 +1,114 @@
+# @module mural.gpu
+# Hands shapes to the GPU canvas in native/mural_gpu.m: the edges of an outline, or coverage that
+# was worked out on the CPU, with the paint, the clip and the blend that are set.
+
+import .canvas { Canvas }
+import .paint { Paint, grad_ready, PAINT_SOLID, PAINT_IMAGE }
+
+extern {
+    function mural_gpu_shape(g: ptr<void>, edges: ptr<f32>, n: i32, p: ptr<f64>, tex: ptr<u8>, stride: i32, table: ptr<f64>, mask: ptr<u8>) -> i32
+    function mural_gpu_cover(g: ptr<void>, p: ptr<f64>, tex: ptr<u8>, stride: i32, table: ptr<f64>, mask: ptr<u8>) -> ptr<f32>
+}
+
+# The numbers of a shape, in the order begin_shape in native/mural_gpu.m reads them.
+const NUMBERS: i32 = 31
+
+function numbers(c: ptr<Canvas>, p: ptr<Paint>, x0: i32, y0: i32, x1: i32, y1: i32, rule: i32, out: ptr<f64>) -> void {
+    for i in 0 to NUMBERS {
+        out[i] = 0.0
+    }
+    out[0] = x0 as f64
+    out[1] = y0 as f64
+    out[2] = x1 as f64
+    out[3] = y1 as f64
+    out[4] = rule as f64
+    out[16] = c.st.alpha
+    out[17] = p.a
+    out[29] = c.st.blend as f64
+    out[30] = (c.st.mask - 1) as f64
+    if p.kind == PAINT_SOLID or (p.kind != PAINT_IMAGE and p.grad == null) {
+        out[6] = p.r * p.a
+        out[7] = p.g * p.a
+        out[8] = p.b * p.a
+        out[9] = p.a
+        return
+    }
+    out[5] = p.kind as f64
+    out[10] = p.ia
+    out[11] = p.ib
+    out[12] = p.ic
+    out[13] = p.id
+    out[14] = p.ie
+    out[15] = p.ig
+    if p.kind == PAINT_IMAGE {
+        out[25] = p.tx0 as f64
+        out[26] = p.ty0 as f64
+        out[27] = p.tx1 as f64
+        out[28] = p.ty1 as f64
+        return
+    }
+    grad_ready(p.grad)
+    out[18] = p.grad.x0
+    out[19] = p.grad.y0
+    out[20] = p.grad.x1
+    out[21] = p.grad.y1
+    out[22] = p.grad.r0
+    out[23] = p.grad.r1
+    out[24] = p.grad.spread as f64
+}
+
+function table_of(p: ptr<Paint>) -> ptr<f64> {
+    if p.grad == null {
+        return null
+    }
+    return p.grad.lut
+}
+
+function clip_of(c: ptr<Canvas>) -> ptr<u8> {
+    if c.st.mask <= 0 {
+        return null
+    }
+    return &c.mask_stack[((c.st.mask - 1) as i64) * (c.s.w as i64) * (c.s.h as i64)]
+}
+
+# Draws the outline whose edges the raster holds, inside the box. False when the shape has so many
+# long edges that the CPU covers it faster.
+export function gpu_edges(c: ptr<Canvas>, p: ptr<Paint>, x0: i32, y0: i32, x1: i32, y1: i32, rule: i32) -> bool {
+    let mut n: array<f64, 31> = [0.0; 31]
+    numbers(c, p, x0, y0, x1, y1, rule, &n[0])
+    return mural_gpu_shape(c.gpu, c.ras.edges, c.ras.ne, &n[0], p.tex, p.tw, table_of(p), clip_of(c)) != 0
+}
+
+# Draws a box through coverage that the caller writes right after, one number from 0 to 1 for each
+# pixel, row by row. Null when there is nothing to write.
+export function gpu_cover(c: ptr<Canvas>, p: ptr<Paint>, x0: i32, y0: i32, x1: i32, y1: i32) -> ptr<f32> {
+    let mut n: array<f64, 31> = [0.0; 31]
+    numbers(c, p, x0, y0, x1, y1, 0, &n[0])
+    return mural_gpu_cover(c.gpu, &n[0], p.tex, p.tw, table_of(p), clip_of(c))
+}
+
+# The same with an opacity and a blend of its own, and no clip. Layers and shadows are put down
+# this way, or as a picture when `cover` is false.
+export function gpu_put(c: ptr<Canvas>, p: ptr<Paint>, x0: i32, y0: i32, x1: i32, y1: i32, alpha: f64, mode: i32, cover: bool) -> ptr<f32> {
+    let mut n: array<f64, 31> = [0.0; 31]
+    numbers(c, p, x0, y0, x1, y1, 0, &n[0])
+    n[16] = alpha
+    n[29] = mode as f64
+    if cover {
+        return mural_gpu_cover(c.gpu, &n[0], p.tex, p.tw, null, null)
+    }
+    # A plain rectangle: its two upright edges.
+    let mut e: array<f32, 10> = [0.0 as f32; 10]
+    e[0] = x0 as f32
+    e[1] = y0 as f32
+    e[2] = x0 as f32
+    e[3] = y1 as f32
+    e[4] = x1 as f32
+    e[5] = x1 as f32
+    e[6] = y1 as f32
+    e[7] = x1 as f32
+    e[8] = y0 as f32
+    e[9] = x1 as f32
+    let _drawn: i32 = mural_gpu_shape(c.gpu, &e[0], 2, &n[0], p.tex, p.tw, null, null)
+    return null
+}
