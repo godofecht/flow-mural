@@ -116,7 +116,7 @@ export function well_free(w: ptr<Well>) -> void {
 function quiet(v: ptr<Voice>) -> void {
     v.on = false
     v.held = false
-    v.a = Particle { x: 0.0, u: 0.0, e: 0.0, aim: -1.0, push: 0.0 }
+    v.a = Particle { x: 0.0, u: 0.0, e: 0.0, aim: -1.0, push: 0.0, next_x: 0.0, next_u: 0.0 }
     v.twin = v.a
 }
 

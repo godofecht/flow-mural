@@ -35,7 +35,7 @@ check() {
 
 pids=
 [ -n "$1" ] && [ "$1" != outline ] || { check outline Outline 896 576 "$2" >"$work/a" 2>&1 & pids="$pids $!"; }
-[ -n "$1" ] && [ "$1" != kdial ] || { check kdial K-Dial 864 640 "$2" >"$work/b" 2>&1 & pids="$pids $!"; }
+[ -n "$1" ] && [ "$1" != kdial ] || { check kdial K-Dial 864 700 "$2" >"$work/b" 2>&1 & pids="$pids $!"; }
 [ -n "$pids" ] || { echo "plugin.sh: no plugin $1" >&2; exit 2; }
 bad=0
 for p in $pids; do wait "$p" || bad=1; done

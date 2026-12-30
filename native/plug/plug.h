@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 /* 0 id, 1 name, 2 maker, 3 version, 4 and 5 the four letter codes of the plugin and the maker,
- * 6 a line about it. */
+ * 6 a line about it, 7 "side" if it listens to a side input. */
 const char* plug_info(int32_t what);
 int32_t plug_param_count(void);
 const char* plug_param_name(int32_t i);
@@ -33,7 +33,8 @@ void plug_bend(void* p, double amount);                 /* -1 to 1 */
 void plug_control(void* p, int32_t number, int32_t value);
 void plug_render(void* p, float* left, float* right, float* side_left, float* side_right, int32_t frames);
 
-/* A state is a list of numbers, always as many. */
+/* A state is a list of numbers. Loading may be given a shorter one, which an older version saved, and
+ * returns 0 for one it does not know. */
 int32_t plug_state_size(void);
 void plug_state_save(void* p, double* out);
 int32_t plug_state_load(void* p, const double* in, int32_t n);

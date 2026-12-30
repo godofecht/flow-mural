@@ -83,8 +83,8 @@ struct Outline {
 
 @flow_api
 function plug_info(what: i32) -> string {
-    let words: array<string, 7> = ["mural.outline.plugin", "Outline", "Mural", "0.1.0", "Outl", "Murl", "An instrument whose shape is its sound"]
-    if what < 0 or what > 6 {
+    let words: array<string, 8> = ["mural.outline.plugin", "Outline", "Mural", "0.1.0", "Outl", "Murl", "An instrument whose shape is its sound", "side"]
+    if what < 0 or what > 7 {
         return ""
     }
     return words[what]

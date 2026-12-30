@@ -46,7 +46,7 @@ void cplug_destroyPlugin(void* p) {
     free(p);
 }
 
-uint32_t cplug_getInputBusChannelCount(void* p, uint32_t bus) { (void)p; return bus == 0 ? 2 : 0; }
+uint32_t cplug_getInputBusChannelCount(void* p, uint32_t bus) { (void)p; return bus < CPLUG_NUM_INPUT_BUSSES ? 2 : 0; }
 uint32_t cplug_getOutputBusChannelCount(void* p, uint32_t bus) { (void)p; return bus == 0 ? 2 : 0; }
 const char* cplug_getInputBusName(void* p, uint32_t i) { (void)p; (void)i; return "Side input"; }
 const char* cplug_getOutputBusName(void* p, uint32_t i) { (void)p; (void)i; return "Output"; }
@@ -159,8 +159,8 @@ bool cplug_loadStateChecked(void* p, const void* ctx, cplug_readProc read) {
         at += (size_t)n;
     }
     state_mark(mark);
-    bool good = at == size && memcmp(all, mark, 8) == 0 &&
-                plug_state_load(plug_of(p), (const double*)(const void*)(all + 8), plug_state_size());
+    bool good = at > 8 && at <= size && at % sizeof(double) == 0 && memcmp(all, mark, 8) == 0 &&
+                plug_state_load(plug_of(p), (const double*)(const void*)(all + 8), (int32_t)((at - 8) / sizeof(double)));
     free(all);
     return good;
 }
@@ -200,7 +200,7 @@ void cplug_process(void* p, CplugProcessContext* ctx) {
         atomic_fetch_add(&in->tail, 1);
     }
     float** out = ctx->getAudioOutput(ctx, 0);
-    float** side = ctx->getAudioInput(ctx, 0);
+    float** side = CPLUG_NUM_INPUT_BUSSES ? ctx->getAudioInput(ctx, 0) : NULL;
     float* side_l = side ? side[0] : NULL;
     float* side_r = side_l ? side[1] : NULL;
     CplugEvent e;

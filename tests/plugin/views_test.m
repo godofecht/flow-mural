@@ -127,6 +127,11 @@ static void audio_unit(const char* path) {
     CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0, &tail, &size) == noErr);
     CHECK(tail > 0.1 && tail < 20); /* seconds */
 
+    /* Logic loads no instrument without an input. */
+    AudioStreamBasicDescription in = { 0 };
+    size = sizeof in;
+    CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &in, &size) == noErr && in.mChannelsPerFrame == 2);
+
     CHECK(MusicDeviceMIDIEvent(unit, 0x90, 69, 100, 100) == noErr);
     static float l[512], r[512];
     double top = 0;

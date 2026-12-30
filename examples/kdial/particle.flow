@@ -19,7 +19,7 @@ extern {
     function tgamma(x: f64) -> f64
 }
 
-const PER_CYCLE: f64 = 48.0
+const PER_CYCLE: f64 = 80.0
 export const ONCE_ROUND: f64 = 6.283185307179586
 
 export struct Particle {
@@ -30,7 +30,10 @@ export struct Particle {
     # While a pluck or a hand moves it: the speed at the middle it goes to, or -1, and how much of
     # that it gains each second.
     aim: f64,
-    push: f64
+    push: f64,
+    # The part of the next sample that is known already.
+    next_x: f64,
+    next_u: f64
 }
 
 # How far a particle of energy e swings, from 0 to 1.
@@ -65,11 +68,11 @@ export function particle_run(p: ptr<Particle>, k: f64, lean: f64, lean_step: f64
     }
     let hz: f64 = base * pace(k, p.e)
     let mut parts: i32 = (PER_CYCLE * hz / rate) as i32 + 1
-    if parts < 2 {
-        parts = 2
+    if parts < 3 {
+        parts = 3
     }
-    if parts > 15 {
-        parts = 15
+    if parts > 24 {
+        parts = 24
     }
     let whole: f64 = rate * (parts as f64)
     # Steps of this kind run a little fast, by the square of their share of a cycle over 24 at k = 2
@@ -93,10 +96,12 @@ export function particle_run(p: ptr<Particle>, k: f64, lean: f64, lean_step: f64
     let mut bend: f64 = if x != 0.0 { pow(fabs(x), k - 1.0) } else { rest }
     let each: f64 = 1.0 / (parts as f64)
     for i in 0 to frames {
-        let mut sum_x: f64 = 0.0
-        let mut sum_u: f64 = 0.0
+        let mut sum_x: f64 = p.next_x
+        let mut sum_u: f64 = p.next_u
+        let mut next_x: f64 = 0.0
+        let mut next_u: f64 = 0.0
         let leans: f64 = lean + lean_step * (i as f64)
-        for _j in 0 to parts {
+        for j in 0 to parts {
             let right: bool = x > 0.0 or (x == 0.0 and u > 0.0)
             let mut t: f64 = if right { hr } else { hl }
             let mid: f64 = u - (if right { t } else { -t }) * half * bend * 0.5
@@ -137,12 +142,19 @@ export function particle_run(p: ptr<Particle>, k: f64, lean: f64, lean_step: f64
                 x = x * grow
                 bend = bend * (if off > 1.05 or off < 0.95 { pow(grow, k - 1.0) } else { 1.0 + (k - 1.0) * (grow - 1.0) })
             }
-            sum_x = sum_x + x * (if x > 0.0 { 1.0 + leans } else { 1.0 - leans })
-            sum_u = sum_u + u
+            let place: f64 = x * (if x > 0.0 { 1.0 + leans } else { 1.0 - leans }) * each
+            let up: f64 = ((j as f64) + 0.5) * each
+            sum_x = sum_x + place * up
+            next_x = next_x + place * (1.0 - up)
+            sum_u = sum_u + u * each * up
+            next_u = next_u + u * each * (1.0 - up)
         }
-        # The mean of the steps, which keeps out what is too high for the rate.
-        where[i] = sum_x * each
-        speed[i] = sum_u * each
+        # A sample is the mean of the steps around it, the near ones counted most. That keeps out what
+        # is too high for the rate.
+        where[i] = sum_x
+        speed[i] = sum_u
+        p.next_x = next_x
+        p.next_u = next_u
     }
     if not (x > -8.0 and x < 8.0 and u > -8.0 and u < 8.0) {
         x = 0.0

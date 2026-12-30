@@ -53,7 +53,7 @@ cat >"$work/ask.c" <<'ASK'
 #include <stdio.h>
 #include "plug.h"
 int main(void) {
-    for (int i = 0; i < 7; i++) puts(plug_info(i));
+    for (int i = 0; i < 8; i++) puts(plug_info(i));
     printf("%d\n", plug_param_count());
     return 0;
 }
@@ -61,7 +61,8 @@ ASK
 $cc -I"$here/native/plug" -o "$work/ask" "$work/ask.c" "$work"/o/*.o $libs
 "$work/ask" >"$work/said"
 line() { sed -n "$1p" "$work/said"; }
-id=$(line 1); title=$(line 2); maker=$(line 3); version=$(line 4); code=$(line 5); makercode=$(line 6); about=$(line 7); count=$(line 8)
+id=$(line 1); title=$(line 2); maker=$(line 3); version=$(line 4); code=$(line 5); makercode=$(line 6); about=$(line 7); count=$(line 9)
+side=0; [ "$(line 8)" != side ] || side=1
 [ ${#code} = 4 ] && [ ${#makercode} = 4 ] || { echo "mural: the two codes in plug_info need four letters each" >&2; exit 1; }
 case "$title$maker$about" in *[\<\>\&\"\\/]*) echo 'mural: the names in plug_info cannot hold < > & " \ or /' >&2; exit 1 ;; esac
 class=$(printf %s "$id" | tr -c 'A-Za-z0-9' '_')
@@ -74,7 +75,9 @@ cat >"$work/config.h" <<CONFIG
 #define CPLUG_PLUGIN_URI ""
 #define CPLUG_PLUGIN_VERSION "$version"
 #define CPLUG_IS_INSTRUMENT 1
-#define CPLUG_NUM_INPUT_BUSSES 1
+#ifndef CPLUG_NUM_INPUT_BUSSES
+#define CPLUG_NUM_INPUT_BUSSES $side
+#endif
 #define CPLUG_NUM_OUTPUT_BUSSES 1
 #define CPLUG_WANT_MIDI_INPUT 1
 #define CPLUG_WANT_MIDI_OUTPUT 0
@@ -103,7 +106,8 @@ build() {
     bundle=$out/$title.$ext
     mkdir -p "$bundle/Contents/MacOS"
     flags="-include $work/config.h -I$here/native/plug -I$here/native/plug/cplug -DMURAL_VIEW=MuralView_${class}_$ext"
-    [ "$ext" != component ] || flags="$flags -DCPLUG_AUV2_VIEW_CLASS=MuralFactory_$class -DCPLUG_AUV2_VIEW_CLASS_STR=\"MuralFactory_$class\""
+    # Logic loads no instrument without an input, so an Audio Unit always has one.
+    [ "$ext" != component ] || flags="$flags -DCPLUG_NUM_INPUT_BUSSES=1 -DCPLUG_AUV2_VIEW_CLASS=MuralFactory_$class -DCPLUG_AUV2_VIEW_CLASS_STR=\"MuralFactory_$class\""
     [ -z "$MURAL_PLUG_TEST" ] || flags="$flags -DMURAL_PLUG_TEST"
     $cc $flags -c -o "$out/plug.o" "$here/native/plug/plug.c"
     $cc $flags -fobjc-arc -c -o "$out/view.o" "$here/native/plug/view.m"

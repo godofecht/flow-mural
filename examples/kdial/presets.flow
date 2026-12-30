@@ -1,0 +1,58 @@
+# The sounds it comes with. Each is a row of all the dials, in their order.
+
+import .dials { DIALS, dial_start, dial_before }
+
+export const PRESETS: i32 = 14
+
+export function preset_name(i: i32) -> string {
+    let names: array<string, 14> = ["Start", "As in the article", "Falling drum", "Rising pluck", "Glass", "Slow well", "Speed bass", "Reed", "Leaning organ", "Breathing k", "Rubber lead", "Upward", "Two of them", "Far walls"]
+    return names[i]
+}
+
+export function preset_value(i: i32, dial: i32) -> f64 {
+    if i == 0 {
+        return dial_start(dial)
+    }
+    if i == 1 {
+        return dial_before(dial)
+    }
+    #   k    pluck held  rel   in     out   mono lean  listen width tune drift sway rate  attack twin glide
+    let v: array<f64, 204> = [
+        6.0, 0.95, 0.62, 0.45, -8.0,  -2.0, 0.0, 0.0,  0.0,  0.3,  1.0, 1.0, 0.0,  0.5466, 0.0,  0.0,  0.0,
+        1.4, 0.7,  0.45, 0.45, -6.0,  -1.0, 0.0, 0.15, 0.25, 0.4,  1.0, 1.0, 0.0,  0.5466, 0.0,  0.1,  0.0,
+        2.0, 0.6,  0.27, 0.16, -6.0,  -2.0, 0.0, 0.3,  0.0,  0.5,  1.0, 1.0, 0.0,  0.5466, 0.0,  0.2,  0.0,
+        3.0, 0.5,  0.0,  0.12, -8.0,  -2.0, 0.0, 0.2,  0.4,  1.0,  1.0, 0.3, 0.12, 0.27,   0.55, 0.4,  0.0,
+        8.0, 0.6,  0.12, 0.6,  -4.0,  -1.5, 1.0, 0.25, 1.0,  0.15, 1.0, 0.4, 0.0,  0.5466, 0.0,  0.0,  0.25,
+        5.0, 0.5,  0.0,  0.5,  -5.0,  -3.0, 0.0, 0.45, 0.85, 0.2,  1.0, 0.3, 0.05, 0.84,   0.12, 0.0,  0.0,
+        1.0, 0.7,  0.0,  0.6,  -8.0,  -1.0, 0.0, 0.7,  0.0,  0.6,  1.0, 0.0, 0.0,  0.5466, 0.05, 0.25, 0.0,
+        3.0, 0.5,  0.0,  0.2,  -7.0,  -3.0, 0.0, 0.3,  0.6,  0.6,  1.0, 0.5, 0.8,  0.38,   0.2,  0.15, 0.0,
+        4.0, 0.7,  0.2,  0.4,  -3.0,  -4.0, 1.0, 0.2,  0.7,  0.3,  1.0, 1.0, 0.0,  0.5466, 0.05, 0.2,  0.3,
+        1.0, 0.9,  0.7,  0.3,  -6.0,  -1.0, 0.0, 0.0,  0.3,  0.8,  1.0, 1.0, 0.0,  0.5466, 0.0,  0.2,  0.0,
+        2.0, 0.5,  0.1,  0.3,  -7.0,  -2.0, 0.0, 0.0,  0.5,  0.3,  1.0, 1.0, 0.0,  0.5466, 0.03, 0.7,  0.0,
+        8.0, 0.4,  0.15, 0.25, -8.0,  -2.0, 0.0, 0.0,  0.2,  1.0,  1.0, 1.0, 0.3,  0.1,    0.1,  0.3,  0.0
+    ]
+    return v[(i - 2) * DIALS + dial]
+}
+
+export function preset_take(i: i32, v: ptr<f64>) -> void {
+    for n in 0 to DIALS {
+        v[n] = preset_value(i, n)
+    }
+}
+
+# The preset these values are, or -1.
+export function preset_of(v: ptr<f64>) -> i32 {
+    for i in 0 to PRESETS {
+        let mut same: bool = true
+        for n in 0 to DIALS {
+            let off: f64 = v[n] - preset_value(i, n)
+            if off > 0.00001 or off < -0.00001 {
+                same = false
+            }
+        }
+        if same {
+            return i
+        }
+    }
+    return -1
+}

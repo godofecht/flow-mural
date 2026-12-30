@@ -6,8 +6,8 @@
 # here is for and on which thread it runs.
 
 import mural.sketch { Sketch }
-import .particle { Well, well_new, well_free, well_reset, well_strike, well_release, well_pedal, well_all_up, well_render }
-import .dials { D_K, D_PLUCK, D_HELD, D_RELEASE, D_DRIVE, D_LEVEL, D_MONO, DIALS, dial_name, dial_least, dial_most, dial_start, dial_say, dial_read, damping, gain }
+import .well { Well, well_new, well_free, well_reset, well_strike, well_release, well_pedal, well_all_up, well_hand, well_render }
+import .dials { D_K, D_PLUCK, D_HELD, D_RELEASE, D_DRIVE, D_LEVEL, D_MONO, D_LEAN, D_TONE, D_WIDTH, D_TUNE, D_DRIFT, D_SWAY, D_RATE, D_ATTACK, D_TWIN, D_GLIDE, DIALS, FIRST_DIALS, dial_name, dial_least, dial_most, dial_start, dial_before, dial_say, dial_read, damping, gain, attack_time, glide_time, sway_rate, sway_depth, twin_cents }
 import .face { Face, face_new, face_draw, SCOPE, FACE_W, FACE_H }
 
 extern {
@@ -16,7 +16,8 @@ extern {
 }
 
 const CHUNK: i32 = 64
-const VERSION: f64 = 1.0
+# The version of a saved state. Version 1 has the first seven dials.
+const VERSION: f64 = 2.0
 
 struct KDial {
     value: ptr<f64>,
@@ -27,12 +28,14 @@ struct KDial {
     # The note under the mouse, written by the editor, and the one that sounds for it.
     mouse: i32,
     mouse_was: i32,
+    # How far out the editor pulls a particle, or -1.
+    hand: f64,
     face: Face
 }
 
 @flow_api
 function plug_info(what: i32) -> string {
-    let words: array<string, 7> = ["mural.kdial.plugin", "K-Dial", "Mural", "0.1.0", "KDia", "Murl", "A particle in a well, played as a sound"]
+    let words: array<string, 7> = ["mural.kdial.plugin", "K-Dial", "Mural", "0.2.0", "KDia", "Murl", "A particle in a well, played as a sound"]
     if what < 0 or what > 6 {
         return ""
     }
@@ -78,6 +81,7 @@ function plug_new() -> ptr<KDial> {
     p.scope = calloc(SCOPE as i64, 4) as ptr<f32>
     p.mouse = -1
     p.mouse_was = -1
+    p.hand = -1.0
     p.face = face_new()
     plug_rate(p, 48000.0)
     return p
@@ -101,6 +105,16 @@ function follow_dials(p: ptr<KDial>) -> void {
     w.drive = gain(D_DRIVE, v[D_DRIVE])
     w.level = gain(D_LEVEL, v[D_LEVEL])
     w.mono = v[D_MONO] >= 0.5
+    w.lean = v[D_LEAN]
+    w.tone = v[D_TONE]
+    w.width = v[D_WIDTH]
+    w.tune = v[D_TUNE]
+    w.drift = v[D_DRIFT]
+    w.sway = sway_depth(v[D_SWAY])
+    w.sway_hz = sway_rate(v[D_RATE])
+    w.attack = attack_time(v[D_ATTACK])
+    w.twin = twin_cents(v[D_TWIN])
+    w.glide = glide_time(v[D_GLIDE])
 }
 
 # Called while no sound is being made. It starts again from silence.
@@ -150,7 +164,9 @@ function plug_bend(p: ptr<KDial>, amount: f64) -> void {
 
 @flow_api
 function plug_control(p: ptr<KDial>, number: i32, value: i32) -> void {
-    if number == 64 {
+    if number == 1 {
+        p.w.wheel = (value as f64) / 127.0
+    } elif number == 64 {
         well_pedal(p.w, value >= 64)
     } elif number == 123 {
         well_all_up(p.w)
@@ -161,7 +177,8 @@ function plug_control(p: ptr<KDial>, number: i32, value: i32) -> void {
 
 @flow_api
 function plug_render(p: ptr<KDial>, left: ptr<f32>, right: ptr<f32>, _side_l: ptr<f32>, _side_r: ptr<f32>, frames: i32) -> void {
-    let mut buf: array<f64, 64> = [0.0; 64]
+    let mut l: array<f64, 64> = [0.0; 64]
+    let mut r: array<f64, 64> = [0.0; 64]
     let mut at: i32 = 0
     while at < frames {
         let mut n: i32 = frames - at
@@ -179,12 +196,12 @@ function plug_render(p: ptr<KDial>, left: ptr<f32>, right: ptr<f32>, _side_l: pt
             p.mouse_was = mouse
         }
         follow_dials(p)
-        well_render(p.w, &buf[0], n)
+        well_hand(p.w, p.hand)
+        well_render(p.w, &l[0], &r[0], n)
         for i in 0 to n {
-            let x: f32 = buf[i] as f32
-            left[at + i] = x
-            right[at + i] = x
-            p.scope[p.scope_at] = x
+            left[at + i] = l[i] as f32
+            right[at + i] = r[i] as f32
+            p.scope[p.scope_at] = (0.5 * (l[i] + r[i])) as f32
             p.scope_at = (p.scope_at + 1) & (SCOPE - 1)
         }
         at = at + n
@@ -204,19 +221,25 @@ function plug_state_save(p: ptr<KDial>, out: ptr<f64>) -> void {
     }
 }
 
-# Returns 0 for numbers that are no state of this plugin, and changes nothing then.
+# Returns 0 for numbers that are no state of this plugin, and changes nothing then. A state of version
+# 1 sounds as it did.
 @flow_api
 function plug_state_load(p: ptr<KDial>, from: ptr<f64>, n: i32) -> i32 {
-    if n != 1 + DIALS or from[0] != VERSION {
+    let mut dials: i32 = 0
+    if n == 1 + DIALS and from[0] == VERSION {
+        dials = DIALS
+    } elif n == 1 + FIRST_DIALS and from[0] == 1.0 {
+        dials = FIRST_DIALS
+    } else {
         return 0
     }
-    for i in 0 to DIALS {
+    for i in 0 to dials {
         if not (from[1 + i] >= dial_least(i) and from[1 + i] <= dial_most(i)) {
             return 0
         }
     }
     for i in 0 to DIALS {
-        p.value[i] = from[1 + i]
+        p.value[i] = if i < dials { from[1 + i] } else { dial_before(i) }
     }
     return 1
 }
@@ -229,10 +252,12 @@ function plug_size(which: i32) -> i32 {
 @flow_api
 function plug_draw(p: ptr<KDial>, s: ptr<Sketch>, v: ptr<f64>) -> void {
     p.mouse = face_draw(s, &p.face, p.w, v, p.scope, p.scope_at)
+    p.hand = p.face.hand
 }
 
-# The editor is gone, and a key it held is let go.
+# The editor is gone, and what it held is let go.
 @flow_api
 function plug_hide(p: ptr<KDial>) -> void {
     p.mouse = -1
+    p.hand = -1.0
 }

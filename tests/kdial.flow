@@ -1,8 +1,13 @@
 # The instrument of examples/kdial against the exact period of its well.
+import mural.sound { fft }
 import kdial.particle { Particle, pace, reach }
+import kdial.dials { DIALS, dial_least, dial_most, dial_say, dial_read }
+import kdial.presets { PRESETS, preset_value }
 import kdial.well { Well, Voice, well_new, well_free, well_strike, well_release, well_pedal, well_hand, well_render, VOICES }
 
 extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function sin(x: f64) -> f64
     function printf(fmt: string, ...) -> i32
     function log(x: f64) -> f64
     function fabs(x: f64) -> f64
@@ -328,6 +333,9 @@ test "a hand holds a particle out, moves it and lets it go" {
     w.k = 4.0
     w.tune = 1.0
     w.last = 57
+    well_hand(w, 0.3)
+    let _c: Heard = listen(w, 4800)
+    expect cents(listen(w, 9600).hz, 220.0 * sqrt(0.6)) < 1.0
     well_hand(w, 0.5)
     let _a: Heard = listen(w, 4800)
     let near: f64 = listen(w, 9600).hz
@@ -340,4 +348,70 @@ test "a hand holds a particle out, moves it and lets it go" {
     well_hand(w, -1.0)
     expect not w.v[0].held
     well_free(w)
+}
+
+# How much of a high note at its brightest is not on one of its overtones.
+function stray(k: f64, note: i32) -> f64 {
+    let w: ptr<Well> = well_new()
+    let size: i32 = 32768
+    let re: ptr<f64> = calloc(size as i64, 8) as ptr<f64>
+    let im: ptr<f64> = calloc(size as i64, 8) as ptr<f64>
+    let mut l: array<f64, 64> = [0.0; 64]
+    let mut r: array<f64, 64> = [0.0; 64]
+    w.k = k
+    w.tune = 1.0
+    w.tone = 1.0
+    w.drive = 0.001
+    w.level = 1000.0
+    well_strike(w, note, 1.0)
+    for b in -150 to (size / 64) {
+        well_render(w, &l[0], &r[0], 64)
+        for i in 0 to 64 {
+            if b >= 0 {
+                let v: f64 = sin(3.141592653589793 * ((b * 64 + i) as f64) / (size as f64))
+                re[b * 64 + i] = l[i] * v * v * v * v
+            }
+        }
+    }
+    fft(re, im, size)
+    let step: f64 = note_hz(note) / w.rate * (size as f64)
+    let mut all: f64 = 0.0
+    let mut off: f64 = 0.0
+    for i in 20 to (size / 2) {
+        let p: f64 = re[i] * re[i] + im[i] * im[i]
+        let n: f64 = (i as f64) / step
+        let from: f64 = fabs(n - (((n + 0.5) as i32) as f64)) * step
+        all = all + p
+        if from > 14.0 {
+            off = off + p
+        }
+    }
+    well_free(w)
+    return off / all
+}
+
+test "a bright high note has overtones and next to nothing else" {
+    let a: f64 = stray(8.0, 96)
+    let b: f64 = stray(1.0, 84)
+    expect a < 0.00001 and b < 0.00001
+}
+
+test "every dial reads back what it says, and every preset is in range" {
+    let mut words: array<u8, 64> = [0; 64]
+    for i in 0 to DIALS {
+        let lo: f64 = dial_least(i)
+        let hi: f64 = dial_most(i)
+        for n in 0 to 11 {
+            let v: f64 = lo + (hi - lo) * (n as f64) / 10.0
+            dial_say(i, v, &words[0], 64)
+            let back: f64 = dial_read(i, &words[0] as string)
+            if i != 6 and fabs(back - v) > (hi - lo) * 0.006 {
+                let _p: i32 = printf("dial %d: %.4f says %s, which is %.4f\n", i, v, &words[0], back)
+                expect false
+            }
+        }
+        for p in 0 to PRESETS {
+            expect preset_value(p, i) >= lo and preset_value(p, i) <= hi
+        }
+    }
 }

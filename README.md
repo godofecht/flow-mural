@@ -65,8 +65,11 @@ its sound on the host's audio thread and needs no open editor. In place of the m
 side input. It builds on macOS, for the kind of processor it is built on.
 
 `examples/kdial/` is a second instrument, built the same way. Each note is a particle in the well
-`c|x|^k`, and the sound is where the particle is. At k = 2 a note keeps its pitch as it dies away. Above
-2 the pitch falls and below 2 it rises. It follows
+`c|x|^k`. At k = 2 a note keeps its pitch as it dies away. Above 2 the pitch falls and below 2 it rises.
+Tune puts each pluck in tune at any k, and Drift sets how far the pitch moves after it. Listen and
+Width choose between the place of the particle and its speed for each ear. Lean moves the walls of
+the well, Twin adds a second particle, Sway moves k, and a drag in the picture pulls a particle out
+by hand. It has 14 presets. It follows
 [The K-Dial Oscillator](https://k-dial.langer-marc-19.workers.dev/k-dial/), an article and a Mac app. The
 code and the drawing here were written from the physics in the article.
 
@@ -243,7 +246,7 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              159 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline` and `kdial`
+flow test              166 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline` and `kdial`
 flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
