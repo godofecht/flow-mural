@@ -1,10 +1,11 @@
 # Checks for key edges, the text field and the dropdown.
-import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, key_hit, K_SHIFT, K_DELETE, K_LEFT, K_RIGHT, K_RETURN, K_ESCAPE, K_DOWN }
+import mural.sketch { Sketch, sketch_new, sketch_free, sketch_step, key_hit, K_SHIFT, K_DELETE, K_LEFT, K_RIGHT, K_RETURN, K_ESCAPE, K_DOWN, K_SPACE }
 import mural.input { text_field, dropdown, key_char }
 
 extern {
     function strcmp(a: string, b: string) -> i32
     function calloc(n: i64, size: i64) -> ptr<void>
+    function mural_key_text(code: i32, shift: i32, option: i32, out: ptr<u8>, cap: i32) -> i32
 }
 
 let mut clock: f64 = 0.0
@@ -144,6 +145,17 @@ test "the caret and delete take a character of more than one byte whole" {
     expect tap(&s, text, K_DELETE, false)
     expect s.caret == 1 and text[0] == 0x61 and text[1] == 0x62 and text[2] == 0
     sketch_free(&s)
+}
+
+test "the keyboard layout in use gives the text of a key" {
+    let out: ptr<u8> = calloc(8, 1) as ptr<u8>
+    let n: i32 = mural_key_text(K_SPACE, 0, 0, out, 4)
+    # -1 where the layout cannot be read, as on a machine that is not a Mac. Every layout types
+    # a space with the space bar.
+    expect n == -1 or (n == 1 and out[0] == 0x20)
+    # A code outside the keyboard and a buffer too small for one character type nothing.
+    expect mural_key_text(300, 0, 0, out, 4) == 0
+    expect mural_key_text(K_SPACE, 0, 0, out, 2) == 0
 }
 
 function menu_step(s: ptr<Sketch>, index: ptr<i32>, x: f64, y: f64, down: bool) -> bool {

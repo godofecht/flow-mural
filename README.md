@@ -208,7 +208,7 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              129 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI and memory
+flow test              130 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI and memory
 flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it

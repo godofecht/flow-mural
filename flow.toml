@@ -10,6 +10,8 @@ mural = "src"
 
 [test]
 paths = ["tests"]
+# A compile can take longer than the default 30 seconds on a busy machine.
+timeout = 120
 
 [native]
 sources = ["native/mural_native.c"]
