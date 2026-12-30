@@ -8,6 +8,7 @@ entry = "src/canvas.flow"
 [paths]
 mural = "src"
 outline = "examples/outline"
+kdial = "examples/kdial"
 
 [test]
 paths = ["tests"]

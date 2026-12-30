@@ -1,0 +1,350 @@
+# A note is a particle in the well U(x) = c |x|^k, and the sound is where the particle is.
+#
+# Time is counted in units of the note, so the motion is x' = u, u' = -(k/2) |x|^(k-1) on the side of
+# the middle, and `e` = u^2 + |x|^k stays the same while nothing slows the particle down. At k = 2 the
+# pitch is the note's at any loudness. At any other k the period goes as A^(1 - k/2), where A is how
+# far the particle swings, so the pitch moves as the note dies away.
+#
+# Three things keep the pitch true. A cycle has at least CYCLE steps, however high the note. A step
+# that crosses the middle, where the force turns round, is taken in two parts. And after each step
+# the particle is put back on the orbit of its energy.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function pow(x: f64, y: f64) -> f64
+    function exp(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function fabs(x: f64) -> f64
+    function tanh(x: f64) -> f64
+    function tgamma(x: f64) -> f64
+}
+
+export const VOICES: i32 = 8
+const CYCLE: f64 = 48.0
+const TAU: f64 = 6.283185307179586
+
+export struct Particle {
+    # Whether it moves, whether its key or the pedal holds it, and its note.
+    on: bool,
+    held: bool,
+    note: i32,
+    x: f64,
+    u: f64,
+    e: f64,
+    # The cycles a second it makes now.
+    hz: f64,
+    # A gain that is 1 but for a particle too fast or too slow to hear.
+    fade: f64,
+    # When it was struck.
+    age: i32
+}
+
+export struct Well {
+    p: ptr<Particle>,
+    # The notes that are down, in the order they came, or 0.
+    down: ptr<i32>,
+    count: i32,
+    pedal: bool,
+    rate: f64,
+    # The exponent asked for, and the one in use, which glides to it. A jump would throw particles
+    # out of the well.
+    k: f64,
+    k_now: f64,
+    pluck: f64,
+    # Damping while a note is held and after, each second.
+    held: f64,
+    release: f64,
+    # Gain before and after the soft limit, and the ones the last block ended on.
+    drive: f64,
+    level: f64,
+    drive_was: f64,
+    level_was: f64,
+    mono: bool,
+    mono_was: bool,
+    # In semitones.
+    bend: f64
+}
+
+export function well_new() -> ptr<Well> {
+    let w: ptr<Well> = calloc(1, sizeof<Well>()) as ptr<Well>
+    w.p = calloc(VOICES as i64, sizeof<Particle>()) as ptr<Particle>
+    w.down = calloc(128, 4) as ptr<i32>
+    w.rate = 48000.0
+    w.k = 2.0
+    w.pluck = 0.5
+    w.release = 5.0
+    w.drive = 0.4
+    w.level = 1.0
+    well_reset(w)
+    return w
+}
+
+export function well_free(w: ptr<Well>) -> void {
+    free(w.p as ptr<void>)
+    free(w.down as ptr<void>)
+    free(w as ptr<void>)
+}
+
+export function well_reset(w: ptr<Well>) -> void {
+    for i in 0 to VOICES {
+        w.p[i].on = false
+        w.p[i].held = false
+        w.p[i].e = 0.0
+    }
+    for n in 0 to 128 {
+        w.down[n] = 0
+    }
+    w.count = 0
+    w.pedal = false
+    w.bend = 0.0
+    w.k_now = w.k
+    w.drive_was = w.drive
+    w.level_was = w.level
+    w.mono_was = w.mono
+}
+
+# How far a particle of energy e swings, from 0 to 1.
+export function reach(k: f64, e: f64) -> f64 {
+    return if e > 0.0 { pow(e, 1.0 / k) } else { 0.0 }
+}
+
+# The cycles it makes for one of the note's: exactly 1 at k = 2.
+export function pace(k: f64, e: f64) -> f64 {
+    if e <= 0.0 {
+        return 1.0
+    }
+    # A quarter of the period is the integral of du / sqrt(1 - u^k), times A^(1 - k/2).
+    let quarter: f64 = 0.886226925452758 * 2.0 * tgamma(1.0 + 1.0 / k) / tgamma(0.5 + 1.0 / k)
+    return 1.5707963267948966 / quarter * pow(e, 0.5 - 1.0 / k)
+}
+
+function note_hz(w: ptr<Well>, note: i32) -> f64 {
+    return 440.0 * pow(2.0, ((note - 69) as f64 + w.bend) / 12.0)
+}
+
+function choose(w: ptr<Well>, note: i32) -> i32 {
+    if w.mono {
+        return 0
+    }
+    let mut best: i32 = 0
+    let mut low: f64 = 1000.0
+    for i in 0 to VOICES {
+        let p: ptr<Particle> = &w.p[i]
+        if p.on and p.note == note {
+            return i
+        }
+        let mut worth: f64 = -1.0
+        if p.on {
+            worth = p.e + (if p.held { 10.0 } else { 0.0 })
+        }
+        if worth < low {
+            low = worth
+            best = i
+        }
+    }
+    return best
+}
+
+# A key goes down with a velocity from 0 to 1. It gives the particle a speed and leaves it where it
+# is, so a note struck again does not click.
+export function well_strike(w: ptr<Well>, note: i32, vel: f64) -> void {
+    w.count = w.count + 1
+    w.down[note] = w.count
+    let speed: f64 = vel * w.pluck
+    let p: ptr<Particle> = &w.p[choose(w, note)]
+    if not p.on {
+        p.x = 0.0
+        p.u = 0.0
+        p.fade = 1.0
+    }
+    let from: f64 = if p.x == 0.0 { 0.0 } else { pow(fabs(p.x), w.k_now) }
+    let left: f64 = speed * speed - from
+    let push: f64 = if left > 0.0 { sqrt(left) } else { 0.0 }
+    p.u = if p.u < 0.0 { -push } else { push }
+    p.e = push * push + from
+    p.on = p.e > 0.0
+    p.held = true
+    p.note = note
+    p.age = w.count
+}
+
+# In mono the latest key still down takes over, with no new pluck.
+function let_go(w: ptr<Well>, note: i32) -> void {
+    if w.mono {
+        let mut last: i32 = -1
+        for n in 0 to 128 {
+            if w.down[n] > 0 and (last < 0 or w.down[n] > w.down[last]) {
+                last = n
+            }
+        }
+        if last >= 0 {
+            if w.p[0].note == note {
+                w.p[0].note = last
+            }
+            return
+        }
+    }
+    for i in 0 to VOICES {
+        if w.p[i].note == note {
+            w.p[i].held = false
+        }
+    }
+}
+
+export function well_release(w: ptr<Well>, note: i32) -> void {
+    w.down[note] = 0
+    if not w.pedal {
+        let_go(w, note)
+    }
+}
+
+export function well_pedal(w: ptr<Well>, on: bool) -> void {
+    w.pedal = on
+    if not on {
+        for i in 0 to VOICES {
+            let p: ptr<Particle> = &w.p[i]
+            if p.on and w.down[p.note] == 0 {
+                let_go(w, p.note)
+            }
+        }
+    }
+}
+
+export function well_all_up(w: ptr<Well>) -> void {
+    w.pedal = false
+    for n in 0 to 128 {
+        w.down[n] = 0
+    }
+    for i in 0 to VOICES {
+        w.p[i].held = false
+    }
+}
+
+# Adds `frames` samples of one particle to out.
+function particle_add(w: ptr<Well>, p: ptr<Particle>, out: ptr<f64>, frames: i32) -> void {
+    let k: f64 = w.k_now
+    let base: f64 = note_hz(w, p.note)
+    # k may have moved since the last block. Where the particle is and how fast it goes stay.
+    p.e = p.u * p.u + (if p.x == 0.0 { 0.0 } else { pow(fabs(p.x), k) })
+    p.hz = base * pace(k, p.e)
+    let mut want: f64 = (0.3 - p.hz / w.rate) * 10.0
+    if want > 1.0 {
+        want = 1.0
+    }
+    if want < 0.0 or reach(k, p.e) < 0.0001 or (p.hz < 10.0 and not p.held) {
+        want = 0.0
+    }
+    if want == 0.0 and p.fade < 0.0001 {
+        p.on = false
+        p.held = false
+        p.e = 0.0
+        return
+    }
+    let mut parts: i32 = (CYCLE * p.hz / w.rate) as i32 + 1
+    if parts > 15 {
+        parts = 15
+    }
+    let turn: f64 = TAU * base
+    # Steps of this kind run a little fast, by the square of their share of a cycle over 24 at k = 2
+    # and up, and by nothing at k = 1. The step is that much shorter.
+    let share: f64 = TAU * p.hz / (w.rate * (parts as f64))
+    let sure: f64 = if k < 2.0 { (k - 1.0) * (k - 1.0) } else { 1.0 }
+    let h: f64 = turn / (w.rate * (parts as f64)) * (1.0 - share * share * sure / 24.0)
+    # A change of k can give a particle more energy than the hardest pluck. That goes at once.
+    let mut friction: f64 = if p.held { w.held } else { w.release }
+    if p.e > 1.0 {
+        friction = friction + 400.0
+    }
+    let slow: f64 = exp(-friction / (w.rate * (parts as f64)))
+    let near: f64 = 1.0 - exp(-200.0 / w.rate)
+    let half: f64 = k * 0.5
+    let mut x: f64 = p.x
+    let mut u: f64 = p.u
+    let mut e: f64 = p.e
+    # |x|^(k-1), kept from one step to the next.
+    let mut bend: f64 = if x != 0.0 { pow(fabs(x), k - 1.0) } else { if k == 1.0 { 1.0 } else { 0.0 } }
+    let rest: f64 = if k == 1.0 { 1.0 } else { 0.0 }
+    for i in 0 to frames {
+        for _j in 0 to parts {
+            let mut left: f64 = h
+            let mut side: f64 = if x > 0.0 or (x == 0.0 and u > 0.0) { 1.0 } else { -1.0 }
+            let mut mid: f64 = u - side * half * bend * left * 0.5
+            let mut nx: f64 = x + mid * left
+            if x * nx < 0.0 {
+                # To the middle, where all the energy is speed, and on from there.
+                let f: f64 = -side * half * bend
+                let under: f64 = u * u - 2.0 * f * x
+                let root: f64 = if under > 0.0 { sqrt(under) } else { 0.0 }
+                let mut t: f64 = -2.0 * x / (u - side * root)
+                if not (t > 0.0) {
+                    t = 0.0
+                }
+                if t > left {
+                    t = left
+                }
+                left = left - t
+                side = -side
+                mid = side * sqrt(e) - side * half * rest * left * 0.5
+                nx = mid * left
+            }
+            x = nx
+            let away: f64 = fabs(x)
+            bend = if away > 0.0 { pow(away, k - 1.0) } else { rest }
+            side = if x > 0.0 or (x == 0.0 and mid > 0.0) { 1.0 } else { -1.0 }
+            u = mid - side * half * bend * left * 0.5
+            # What friction takes is taken from the speed.
+            let was: f64 = u * u
+            let now: f64 = was + bend * away
+            if now > 0.0 {
+                e = e * (1.0 - (1.0 - slow * slow) * was / now)
+                u = u * slow
+                let off: f64 = e / (u * u + bend * away)
+                u = u * sqrt(off)
+                let grow: f64 = 1.0 + (off - 1.0) / k
+                x = x * grow
+                bend = bend * (1.0 + (k - 1.0) * (grow - 1.0))
+            }
+        }
+        p.fade = p.fade + (want - p.fade) * near
+        out[i] = out[i] + x * p.fade
+    }
+    if not (x > -4.0 and x < 4.0 and u > -4.0 and u < 4.0) {
+        x = 0.0
+        u = 0.0
+        p.on = false
+    }
+    p.x = x
+    p.u = u
+    p.e = e
+}
+
+# Makes up to 64 samples.
+export function well_render(w: ptr<Well>, out: ptr<f64>, frames: i32) -> void {
+    if w.mono != w.mono_was {
+        w.mono_was = w.mono
+        for i in 0 to VOICES {
+            w.p[i].held = false
+        }
+    }
+    for i in 0 to frames {
+        out[i] = 0.0
+    }
+    w.k_now = w.k_now + (w.k - w.k_now) * (1.0 - exp(-150.0 * (frames as f64) / w.rate))
+    if fabs(w.k - w.k_now) < 0.0001 {
+        w.k_now = w.k
+    }
+    for i in 0 to VOICES {
+        if w.p[i].on {
+            particle_add(w, &w.p[i], out, frames)
+        }
+    }
+    for i in 0 to frames {
+        let f: f64 = ((i + 1) as f64) / (frames as f64)
+        let drive: f64 = w.drive_was + (w.drive - w.drive_was) * f
+        let level: f64 = w.level_was + (w.level - w.level_was) * f
+        out[i] = tanh(out[i] * drive) * level
+    }
+    w.drive_was = w.drive
+    w.level_was = w.level
+}
