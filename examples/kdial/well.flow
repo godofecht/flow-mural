@@ -1,0 +1,428 @@
+# The instrument: eight voices, each a particle and a twin, and what the dials do to them.
+#
+# Where a particle is and how fast it goes are two sounds of one pitch, a quarter of a cycle apart. Each
+# ear hears the particle along its own direction in the picture of the two.
+
+import .particle { Particle, particle_run, pace, reach, weigh }
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function pow(x: f64, y: f64) -> f64
+    function exp(x: f64) -> f64
+    function fabs(x: f64) -> f64
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function tanh(x: f64) -> f64
+}
+
+export const VOICES: i32 = 8
+const QUARTER: f64 = 1.5707963267948966
+
+export struct Voice {
+    # Whether it moves, whether its key or the pedal holds it, and its note.
+    on: bool,
+    held: bool,
+    note: i32,
+    a: Particle,
+    twin: Particle,
+    # The note it is at on its way to `note`, the speed it was struck with, and its cycles a second.
+    at: f64,
+    struck: f64,
+    hz: f64,
+    # A gain that is 1 but for a particle too fast or too slow to hear.
+    fade: f64
+}
+
+export struct Well {
+    v: ptr<Voice>,
+    # The notes that are down, in the order they came, or 0.
+    down: ptr<i32>,
+    count: i32,
+    pedal: bool,
+    rate: f64,
+    k: f64,
+    lean: f64,
+    lean_was: f64,
+    lean_now: f64,
+    # What the ears hear: 0 the place, 1 the speed. `width` is how far apart the ears are.
+    tone: f64,
+    width: f64,
+    # How much of the pitch at the pluck is put right, and how much it moves as the note dies away.
+    tune: f64,
+    drift: f64,
+    # A slow wave on k, in octaves, and its cycles a second. `wheel` adds to it.
+    sway: f64,
+    sway_hz: f64,
+    sway_at: f64,
+    wheel: f64,
+    pluck: f64,
+    attack: f64,
+    # Damping while a note is held and after, each second.
+    held: f64,
+    release: f64,
+    # Seconds from one note to the next, in mono.
+    glide: f64,
+    # How far the twin is off, in cents.
+    twin: f64,
+    twin_was: f64,
+    # Gain before and after the soft limit.
+    drive: f64,
+    level: f64,
+    mono: bool,
+    mono_was: bool,
+    # In semitones.
+    bend: f64,
+    # A particle held by hand: how far out from 0 to 1, or -1, the voice it has, and the last note.
+    hand: f64,
+    hand_voice: i32,
+    last: i32,
+    # The k in use, with the sway in it.
+    k_now: f64,
+    # What the last block ended on: the two directions, the gains, and the filter that keeps the
+    # sound around the middle.
+    now: array<f64, 6>,
+    fresh: bool,
+    mean: array<f64, 2>,
+    room: ptr<f64>
+}
+
+export function well_new() -> ptr<Well> {
+    let w: ptr<Well> = calloc(1, sizeof<Well>()) as ptr<Well>
+    w.v = calloc(VOICES as i64, sizeof<Voice>()) as ptr<Voice>
+    w.down = calloc(128, 4) as ptr<i32>
+    w.room = calloc(64 * 6, 8) as ptr<f64>
+    w.rate = 48000.0
+    w.k = 2.0
+    w.drift = 1.0
+    w.sway_hz = 1.0
+    w.pluck = 0.5
+    w.attack = 0.001
+    w.release = 5.0
+    w.drive = 0.4
+    w.level = 1.0
+    w.last = 60
+    well_reset(w)
+    return w
+}
+
+export function well_free(w: ptr<Well>) -> void {
+    free(w.v as ptr<void>)
+    free(w.down as ptr<void>)
+    free(w.room as ptr<void>)
+    free(w as ptr<void>)
+}
+
+function quiet(v: ptr<Voice>) -> void {
+    v.on = false
+    v.held = false
+    v.a = Particle { x: 0.0, u: 0.0, e: 0.0, aim: -1.0, push: 0.0 }
+    v.twin = v.a
+}
+
+export function well_reset(w: ptr<Well>) -> void {
+    for i in 0 to VOICES {
+        quiet(&w.v[i])
+    }
+    for n in 0 to 128 {
+        w.down[n] = 0
+    }
+    w.count = 0
+    w.pedal = false
+    w.bend = 0.0
+    w.wheel = 0.0
+    w.sway_at = 0.0
+    w.hand = -1.0
+    w.hand_voice = -1
+    w.mono_was = w.mono
+    w.k_now = w.k
+    w.fresh = true
+    w.mean[0] = 0.0
+    w.mean[1] = 0.0
+}
+
+function choose(w: ptr<Well>, note: i32) -> i32 {
+    if w.mono {
+        return 0
+    }
+    let mut best: i32 = 0
+    let mut low: f64 = 1000.0
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &w.v[i]
+        if v.on and v.note == note {
+            return i
+        }
+        let mut worth: f64 = -1.0
+        if v.on {
+            worth = v.a.e + (if v.held { 10.0 } else { 0.0 })
+        }
+        if worth < low {
+            low = worth
+            best = i
+        }
+    }
+    return best
+}
+
+function aim_at(p: ptr<Particle>, speed: f64, from: f64, time: f64) -> void {
+    let off: f64 = fabs(speed - from)
+    p.aim = speed
+    p.push = (if off > 0.01 { off } else { 0.01 }) / time
+}
+
+# Gives a voice a pluck. The particle gains its speed over the attack and starts from where it is, so
+# a note struck again does not click.
+function strike(w: ptr<Well>, note: i32, speed: f64) -> i32 {
+    let i: i32 = choose(w, note)
+    let v: ptr<Voice> = &w.v[i]
+    let was: bool = v.on
+    if not was {
+        quiet(v)
+        v.fade = 1.0
+    }
+    if not (was and w.mono and w.glide > 0.0) {
+        v.at = note as f64
+    }
+    let from: f64 = if was { pow(v.a.e, 0.5) } else { 0.0 }
+    aim_at(&v.a, speed, from, w.attack)
+    aim_at(&v.twin, speed, from, w.attack)
+    v.struck = speed
+    v.on = true
+    v.held = true
+    v.note = note
+    w.last = note
+    return i
+}
+
+# A change between mono and poly lets go of what sounds. It comes before a note of the same moment.
+function follow_mode(w: ptr<Well>) -> void {
+    if w.mono != w.mono_was {
+        w.mono_was = w.mono
+        well_all_up(w)
+    }
+}
+
+# A key goes down with a velocity from 0 to 1.
+export function well_strike(w: ptr<Well>, note: i32, vel: f64) -> void {
+    follow_mode(w)
+    w.count = w.count + 1
+    w.down[note] = w.count
+    if vel * w.pluck > 0.0 {
+        let _i: i32 = strike(w, note, vel * w.pluck)
+    }
+}
+
+# In mono the latest key still down takes over, with no new pluck.
+function let_go(w: ptr<Well>, note: i32) -> void {
+    if w.mono {
+        let mut last: i32 = -1
+        for n in 0 to 128 {
+            if w.down[n] > 0 and (last < 0 or w.down[n] > w.down[last]) {
+                last = n
+            }
+        }
+        if last >= 0 {
+            if w.v[0].note == note {
+                w.v[0].note = last
+            }
+            return
+        }
+    }
+    for i in 0 to VOICES {
+        if w.v[i].note == note {
+            drop_voice(&w.v[i])
+        }
+    }
+}
+
+function drop_voice(v: ptr<Voice>) -> void {
+    v.held = false
+    v.a.aim = -1.0
+    v.twin.aim = -1.0
+}
+
+export function well_release(w: ptr<Well>, note: i32) -> void {
+    w.down[note] = 0
+    if not w.pedal {
+        let_go(w, note)
+    }
+}
+
+export function well_pedal(w: ptr<Well>, on: bool) -> void {
+    w.pedal = on
+    if not on {
+        for i in 0 to VOICES {
+            let v: ptr<Voice> = &w.v[i]
+            if v.on and w.down[v.note] == 0 {
+                let_go(w, v.note)
+            }
+        }
+    }
+}
+
+export function well_all_up(w: ptr<Well>) -> void {
+    w.pedal = false
+    for n in 0 to 128 {
+        w.down[n] = 0
+    }
+    for i in 0 to VOICES {
+        drop_voice(&w.v[i])
+    }
+}
+
+# A hand pulls a particle out to `far` and holds it there, or lets it go with -1. It sounds the last
+# note that was played.
+export function well_hand(w: ptr<Well>, far: f64) -> void {
+    if far < 0.0 {
+        if w.hand >= 0.0 and w.hand_voice >= 0 {
+            drop_voice(&w.v[w.hand_voice])
+        }
+        w.hand = -1.0
+        w.hand_voice = -1
+        return
+    }
+    if w.hand < 0.0 {
+        w.hand_voice = strike(w, w.last, far)
+        # The pitch is right half way out, so a pull is heard as a change of pitch.
+        w.v[w.hand_voice].struck = 0.5
+    } elif far != w.hand and w.hand_voice >= 0 {
+        let v: ptr<Voice> = &w.v[w.hand_voice]
+        aim_at(&v.a, far, pow(v.a.e, 0.5), 0.02)
+        aim_at(&v.twin, far, pow(v.twin.e, 0.5), 0.02)
+    }
+    w.hand = far
+}
+
+# The pitch the well of a voice is tuned to, before the particle's own pace.
+function tuned(w: ptr<Well>, v: ptr<Voice>, k: f64) -> f64 {
+    let note: f64 = 440.0 * pow(2.0, (v.at - 69.0 + w.bend) / 12.0)
+    let s: f64 = v.struck * v.struck
+    let e: f64 = if v.a.e > 0.000001 { v.a.e } else { 0.000001 }
+    return note * pow(pace(k, s), -w.tune) * pow(e / s, (0.5 - 1.0 / k) * (w.drift - 1.0))
+}
+
+# Adds a voice to the two ears. `d` holds the directions at the start and what they move by.
+function voice_add(w: ptr<Well>, v: ptr<Voice>, d: ptr<f64>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
+    let k: f64 = w.k_now
+    let time: f64 = (frames as f64) / w.rate
+    let goal: f64 = v.note as f64
+    v.at = if w.mono and w.glide > 0.0 { v.at + (goal - v.at) * (1.0 - exp(-4.0 * time / w.glide)) } else { goal }
+    let _e: f64 = weigh(&v.a, k)
+    let base: f64 = tuned(w, v, k)
+    v.hz = base * pace(k, v.a.e)
+    let mut want: f64 = (0.3 - v.hz / w.rate) * 10.0
+    if want > 1.0 {
+        want = 1.0
+    }
+    if v.a.aim < 0.0 and (reach(k, v.a.e) < 0.0001 or (v.hz < 10.0 and not v.held)) {
+        want = 0.0
+    }
+    if want < 0.0 {
+        want = 0.0
+    }
+    if want == 0.0 and v.fade < 0.0001 {
+        quiet(v)
+        return
+    }
+    let one: f64 = 1.0 / (frames as f64)
+    let lean_step: f64 = (w.lean_now - w.lean_was) * one
+    let friction: f64 = if v.held { w.held } else { w.release }
+    let x: ptr<f64> = &w.room[128]
+    let u: ptr<f64> = &w.room[192]
+    let near: f64 = 1.0 - exp(-200.0 / w.rate)
+    # The twin comes in over the first tenth of its dial, one to each ear.
+    let two: bool = w.twin > 0.0 or w.twin_was > 0.0
+    let apart: f64 = w.twin / 1200.0 * 0.5
+    let mut g: f64 = if w.twin_was < 3.0 { w.twin_was / 3.0 } else { 1.0 }
+    let g_step: f64 = ((if w.twin < 3.0 { w.twin / 3.0 } else { 1.0 }) - g) * one
+    particle_run(&v.a, k, w.lean_was, lean_step, if two { base * pow(2.0, -apart) } else { base }, friction, w.rate, x, u, frames)
+    let x2: ptr<f64> = &w.room[256]
+    let u2: ptr<f64> = &w.room[320]
+    if two {
+        let _f: f64 = weigh(&v.twin, k)
+        particle_run(&v.twin, k, w.lean_was, lean_step, base * pow(2.0, apart), friction, w.rate, x2, u2, frames)
+    } else {
+        v.twin = v.a
+    }
+    for i in 0 to frames {
+        let t: f64 = i as f64
+        let lx: f64 = d[0] + d[4] * t
+        let lu: f64 = d[1] + d[5] * t
+        let rx: f64 = d[2] + d[6] * t
+        let ru: f64 = d[3] + d[7] * t
+        v.fade = v.fade + (want - v.fade) * near
+        let mut l: f64 = x[i] * lx + u[i] * lu
+        let mut r: f64 = x[i] * rx + u[i] * ru
+        if two {
+            let l2: f64 = x2[i] * lx + u2[i] * lu
+            let r2: f64 = x2[i] * rx + u2[i] * ru
+            l = l * (1.0 - 0.15 * g) + l2 * 0.4 * g
+            r = r * (1.0 - 0.6 * g) + r2 * 0.85 * g
+            g = g + g_step
+        }
+        left[i] = left[i] + l * v.fade
+        right[i] = right[i] + r * v.fade
+    }
+}
+
+# Makes up to 64 samples for each ear.
+export function well_render(w: ptr<Well>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
+    follow_mode(w)
+    let one: f64 = 1.0 / (frames as f64)
+    w.sway_at = w.sway_at + w.sway_hz * (frames as f64) / w.rate
+    if w.sway_at >= 1.0 {
+        w.sway_at = w.sway_at - 1.0
+    }
+    let sway: f64 = w.sway + w.wheel
+    w.k_now = if sway > 0.0 { w.k * pow(2.0, sway * sin(4.0 * QUARTER * w.sway_at)) } else { w.k }
+    if w.k_now < 1.0 {
+        w.k_now = 1.0
+    }
+    if w.k_now > 8.0 {
+        w.k_now = 8.0
+    }
+    # The directions of the ears, the gains, and their way there from the last block.
+    let mut a: f64 = (w.tone - 0.5 * w.width) * QUARTER
+    let mut b: f64 = (w.tone + 0.5 * w.width) * QUARTER
+    let mut to_now: array<f64, 6> = [cos(a), sin(a), cos(b), sin(b), w.drive, w.level]
+    if w.fresh {
+        w.fresh = false
+        w.now = to_now
+        w.twin_was = w.twin
+        w.lean_was = w.lean
+    }
+    w.lean_now = w.lean_was + (w.lean - w.lean_was) * (1.0 - exp(-60.0 * (frames as f64) / w.rate))
+    let mut d: array<f64, 8> = [0.0; 8]
+    for i in 0 to 4 {
+        d[i] = w.now[i]
+        d[4 + i] = (to_now[i] - w.now[i]) * one
+    }
+    for i in 0 to frames {
+        left[i] = 0.0
+        right[i] = 0.0
+    }
+    let mut any: bool = false
+    for i in 0 to VOICES {
+        if w.v[i].on {
+            any = true
+            voice_add(w, &w.v[i], &d[0], left, right, frames)
+        }
+    }
+    let settle: f64 = 1.0 - exp(-31.0 / w.rate)
+    for i in 0 to frames {
+        let f: f64 = ((i + 1) as f64) * one
+        let drive: f64 = w.now[4] + (w.drive - w.now[4]) * f
+        let level: f64 = w.now[5] + (w.level - w.now[5]) * f
+        w.mean[0] = w.mean[0] + (left[i] - w.mean[0]) * settle
+        w.mean[1] = w.mean[1] + (right[i] - w.mean[1]) * settle
+        left[i] = tanh((left[i] - w.mean[0]) * drive) * level
+        right[i] = tanh((right[i] - w.mean[1]) * drive) * level
+    }
+    if not any and fabs(w.mean[0]) < 0.000001 and fabs(w.mean[1]) < 0.000001 {
+        w.mean[0] = 0.0
+        w.mean[1] = 0.0
+    }
+    w.now = to_now
+    w.twin_was = w.twin
+    w.lean_was = w.lean_now
+}

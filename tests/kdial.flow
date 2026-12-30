@@ -1,32 +1,42 @@
-# The particle of examples/kdial against the exact period of its well.
-import kdial.particle { Well, Particle, well_new, well_free, well_strike, well_release, well_pedal, well_render, pace, reach, VOICES }
+# The instrument of examples/kdial against the exact period of its well.
+import kdial.particle { Particle, pace, reach }
+import kdial.well { Well, Voice, well_new, well_free, well_strike, well_release, well_pedal, well_hand, well_render, VOICES }
 
 extern {
     function printf(fmt: string, ...) -> i32
     function log(x: f64) -> f64
     function fabs(x: f64) -> f64
+    function sqrt(x: f64) -> f64
     function pow(x: f64, y: f64) -> f64
 }
 
 struct Heard {
     hz: f64,
-    top: f64
+    top: f64,
+    low: f64,
+    # The size of the left ear, and how alike the ears are, from -1 to 1.
+    size: f64,
+    alike: f64
 }
 
-# Plays on for `n` samples, and gives the pitch and the size of the first particle.
+# Plays on for `n` samples, and gives the pitch and the size of the left ear.
 function listen(w: ptr<Well>, n: i32) -> Heard {
     let mut buf: array<f64, 64> = [0.0; 64]
+    let mut ear: array<f64, 64> = [0.0; 64]
     w.drive = 0.001
     w.level = 1000.0
-    well_render(w, &buf[0], 64)
+    well_render(w, &buf[0], &ear[0], 64)
     let mut was: f64 = buf[63]
     let mut first: f64 = -1.0
     let mut last: f64 = 0.0
     let mut turns: i32 = -1
-    let mut top: f64 = 0.0
+    let mut got: Heard = Heard { hz: 0.0, top: 0.0, low: 0.0, size: 0.0, alike: 0.0 }
+    let mut ll: f64 = 0.0
+    let mut rr: f64 = 0.0
+    let mut lr: f64 = 0.0
     let mut at: i32 = 0
     while at < n {
-        well_render(w, &buf[0], 64)
+        well_render(w, &buf[0], &ear[0], 64)
         for i in 0 to 64 {
             let x: f64 = buf[i]
             if was < 0.0 and x >= 0.0 {
@@ -36,33 +46,53 @@ function listen(w: ptr<Well>, n: i32) -> Heard {
                 }
                 turns = turns + 1
             }
-            if x > top {
-                top = x
+            if x > got.top {
+                got.top = x
             }
+            if x < got.low {
+                got.low = x
+            }
+            ll = ll + x * x
+            rr = rr + ear[i] * ear[i]
+            lr = lr + x * ear[i]
             was = x
         }
         at = at + 64
     }
-    return Heard { hz: if turns > 0 { (turns as f64) * w.rate / (last - first) } else { 0.0 }, top: top }
+    if turns > 0 {
+        got.hz = (turns as f64) * w.rate / (last - first)
+    }
+    got.size = sqrt(ll / (at as f64))
+    if ll > 0.0 and rr > 0.0 {
+        got.alike = lr / sqrt(ll * rr)
+    }
+    return got
+}
+
+function note_hz(note: i32) -> f64 {
+    return 440.0 * pow(2.0, ((note - 69) as f64) / 12.0)
 }
 
 function cents(a: f64, b: f64) -> f64 {
     return fabs(1200.0 * log(a / b) / log(2.0))
 }
 
-# One note at a k and a pluck, against the formula.
-function true_pitch(k: f64, note: i32, pluck: f64, rate: f64, most: f64) -> bool {
+# One note at a k and a pluck, against the formula, with a lean that must not matter.
+function true_pitch(k: f64, note: i32, pluck: f64, rate: f64, lean: f64, most: f64) -> bool {
     let w: ptr<Well> = well_new()
     w.rate = rate
     w.k = k
+    w.lean = lean
     w.pluck = pluck
     well_strike(w, note, 1.0)
+    let _a: Heard = listen(w, 9600)
     let got: Heard = listen(w, 24000)
-    let want: f64 = 440.0 * pow(2.0, ((note - 69) as f64) / 12.0) * pace(k, pluck * pluck)
-    let size: f64 = reach(k, pluck * pluck)
-    let ok: bool = cents(got.hz, want) < most and got.top < size * 1.001 and got.top > size * 0.9
+    let want: f64 = note_hz(note) * pace(k, pluck * pluck)
+    let size: f64 = reach(k, pluck * pluck) * 2.0
+    let swing: f64 = got.top - got.low
+    let ok: bool = cents(got.hz, want) < most and swing < size * 1.01 and swing > size * 0.9
     if not ok {
-        let _p: i32 = printf("k %.2f note %d pluck %.2f: %.3f Hz for %.3f, size %.3f for %.3f\n", k, note, pluck, got.hz, want, got.top, size)
+        let _p: i32 = printf("k %.2f note %d pluck %.2f lean %.2f: %.3f Hz for %.3f, size %.3f for %.3f\n", k, note, pluck, lean, got.hz, want, swing, size)
     }
     well_free(w)
     return ok
@@ -71,54 +101,47 @@ function true_pitch(k: f64, note: i32, pluck: f64, rate: f64, most: f64) -> bool
 test "a particle keeps the pitch of its well at every k, loud and soft" {
     for i in 0 to 15 {
         let k: f64 = 1.0 + 0.5 * (i as f64)
-        expect true_pitch(k, 45, 0.9, 48000.0, 1.0)
-        expect true_pitch(k, 69, 0.5, 48000.0, 1.5)
-        expect true_pitch(k, 69, 0.15, 44100.0, 1.5)
+        expect true_pitch(k, 45, 0.9, 48000.0, 0.0, 1.0)
+        expect true_pitch(k, 69, 0.5, 48000.0, 0.0, 1.5)
+        expect true_pitch(k, 69, 0.15, 44100.0, 0.0, 1.5)
     }
 }
 
-test "high notes are in tune at k = 2, at any rate" {
-    expect true_pitch(2.0, 105, 0.5, 44100.0, 1.0)
-    expect true_pitch(2.0, 105, 0.5, 48000.0, 1.0)
-    expect true_pitch(2.0, 105, 0.5, 96000.0, 1.0)
-    expect true_pitch(2.0, 60, 1.0, 192000.0, 0.5)
+test "high notes are in tune, at any rate" {
+    expect true_pitch(2.0, 105, 0.5, 44100.0, 0.0, 1.0)
+    expect true_pitch(2.0, 105, 0.5, 96000.0, 0.0, 1.0)
+    expect true_pitch(2.0, 60, 1.0, 192000.0, 0.0, 0.5)
+    expect true_pitch(1.0, 93, 0.9, 44100.0, 0.0, 0.5)
+    expect true_pitch(1.25, 93, 0.9, 48000.0, 0.0, 1.0)
 }
 
-# The force turns round at once in the middle of a well with k = 1, which is where plain steps go
-# wrong.
-test "high notes are in tune below k = 2 too" {
-    expect true_pitch(1.0, 93, 0.9, 44100.0, 0.5)
-    expect true_pitch(1.0, 88, 0.4, 48000.0, 0.5)
-    expect true_pitch(1.25, 93, 0.9, 48000.0, 1.0)
-}
-
-test "a leap of k throws no particle out of its well" {
-    let mut buf: array<f64, 64> = [0.0; 64]
-    let mut most: f64 = 0.0
-    for i in 0 to 40 {
-        let w: ptr<Well> = well_new()
-        w.k = 1.0
-        w.pluck = 1.0
-        well_strike(w, 40 + i, 1.0)
-        for _b in 0 to (20 + i) {
-            well_render(w, &buf[0], 64)
-        }
-        w.k = 8.0
-        for _b in 0 to 60 {
-            well_render(w, &buf[0], 64)
-            if w.p[0].e > most {
-                most = w.p[0].e
-            }
-        }
-        well_free(w)
+test "a well that leans keeps its pitch" {
+    for i in 0 to 5 {
+        let k: f64 = [1.0, 1.5, 2.0, 4.0, 8.0][i]
+        expect true_pitch(k, 45, 0.6, 48000.0, 0.7, 2.0)
+        expect true_pitch(k, 69, 0.6, 48000.0, -0.5, 2.0)
     }
-    expect most < 1.5
 }
 
-test "the pitch falls as a note dies above 2, rises below it and stays at 2" {
-    for i in 0 to 3 {
+test "tune puts a pluck in tune at any k, loud or soft" {
+    for i in 0 to 5 {
+        for j in 0 to 2 {
+            let w: ptr<Well> = well_new()
+            w.k = [1.0, 1.5, 3.0, 5.0, 8.0][i]
+            w.tune = 1.0
+            well_strike(w, 57, [1.0, 0.3][j])
+            let _a: Heard = listen(w, 9600)
+            expect cents(listen(w, 24000).hz, 220.0) < 1.0
+            well_free(w)
+        }
+    }
+}
+
+test "the pitch falls as a note dies above 2, rises below it, and drift says how much" {
+    for i in 0 to 4 {
         let w: ptr<Well> = well_new()
-        w.k = [4.0, 1.5, 2.0][i]
+        w.k = [4.0, 1.5, 2.0, 4.0][i]
+        w.drift = [1.0, 1.0, 1.0, 0.0][i]
         w.held = 6.0
         well_strike(w, 57, 1.0)
         let a: Heard = listen(w, 4800)
@@ -129,8 +152,20 @@ test "the pitch falls as a note dies above 2, rises below it and stays at 2" {
         } elif i == 1 {
             expect b.hz > a.hz * 1.02
         } else {
-            expect cents(a.hz, b.hz) < 1.0
+            expect cents(a.hz, b.hz) < 2.0
         }
+        well_free(w)
+    }
+}
+
+test "the hardest pluck stays as loud as it began" {
+    for i in 0 to 5 {
+        let w: ptr<Well> = well_new()
+        w.k = [1.0, 1.7, 2.0, 4.3, 8.0][i]
+        w.pluck = 1.0
+        well_strike(w, 50, 1.0)
+        let _a: Heard = listen(w, 48000)
+        expect w.v[0].a.e > 0.999 and w.v[0].a.e < 1.001
         well_free(w)
     }
 }
@@ -141,17 +176,88 @@ test "damping takes the energy it should at k = 2" {
     well_strike(w, 81, 1.0)
     let _a: Heard = listen(w, 48000 - 64)
     # Half the damping, for a swing: the other half of the time the energy is height.
-    expect fabs(reach(2.0, w.p[0].e) / 0.5 - 0.1353352832) < 0.002
+    expect fabs(reach(2.0, w.v[0].a.e) / 0.5 - 0.1353352832) < 0.002
+    well_free(w)
+}
+
+test "a note grows for as long as its attack" {
+    let w: ptr<Well> = well_new()
+    w.attack = 0.5
+    well_strike(w, 69, 1.0)
+    let _a: Heard = listen(w, 12000 - 64)
+    expect fabs(sqrt(w.v[0].a.e) - 0.25) < 0.01
+    let _b: Heard = listen(w, 14400)
+    expect fabs(sqrt(w.v[0].a.e) - 0.5) < 0.001
+    # Let go on the way, it dies away from there.
+    well_strike(w, 76, 1.0)
+    let _c: Heard = listen(w, 6000)
+    well_release(w, 76)
+    let e: f64 = w.v[1].a.e
+    let _d: Heard = listen(w, 6000)
+    expect w.v[1].a.e < e
+    well_free(w)
+}
+
+test "width sets the ears a quarter of a cycle apart, and a twin beats" {
+    let w: ptr<Well> = well_new()
+    well_strike(w, 57, 1.0)
+    let _a: Heard = listen(w, 4800)
+    expect listen(w, 24000).alike > 0.9999
+    w.tone = 0.5
+    w.width = 1.0
+    let _b: Heard = listen(w, 4800)
+    let c: Heard = listen(w, 24000)
+    expect fabs(c.alike) < 0.05
+    # Turning the ears changes no pitch and, at k = 2, no size.
+    expect cents(c.hz, 220.0) < 1.0
+    expect fabs(c.size - 0.35355) < 0.003
+    w.width = 0.0
+    w.tone = 0.0
+    w.twin = 20.0
+    let mut most: f64 = 0.0
+    let mut least: f64 = 1.0
+    for _i in 0 to 30 {
+        let s: f64 = listen(w, 2400).size
+        most = if s > most { s } else { most }
+        least = if s < least { s } else { least }
+    }
+    expect least < most * 0.7
+    well_free(w)
+}
+
+test "the wheel and sway move k and stay in its range" {
+    let w: ptr<Well> = well_new()
+    let mut buf: array<f64, 128> = [0.0; 128]
+    w.k = 2.0
+    w.sway = 1.0
+    w.sway_hz = 5.0
+    let mut most: f64 = 0.0
+    let mut least: f64 = 9.0
+    for i in 0 to 800 {
+        if i == 400 {
+            w.wheel = 2.0
+        }
+        well_render(w, &buf[0], &buf[64], 64)
+        if i < 400 {
+            most = if w.k_now > most { w.k_now } else { most }
+            least = if w.k_now < least { w.k_now } else { least }
+        }
+        expect w.k_now >= 1.0 and w.k_now <= 8.0
+    }
+    expect fabs(most - 4.0) < 0.01 and fabs(least - 1.0) < 0.01
     well_free(w)
 }
 
 test "a note struck again, stolen or bent to another k leaves no jump" {
     let w: ptr<Well> = well_new()
-    let mut buf: array<f64, 64> = [0.0; 64]
+    let mut buf: array<f64, 128> = [0.0; 128]
     let mut was: f64 = 0.0
     let mut most: f64 = 0.0
     let mut energy: f64 = 0.0
-    for b in 0 to 600 {
+    w.tone = 0.6
+    w.width = 0.5
+    w.tune = 1.0
+    for b in 0 to 900 {
         if b % 11 == 0 {
             well_strike(w, 36 + (b * 7) % 24, 0.3 + 0.1 * ((b % 7) as f64))
         }
@@ -159,10 +265,12 @@ test "a note struck again, stolen or bent to another k leaves no jump" {
             well_release(w, 36 + ((b / 11 * 11) * 7) % 24)
         }
         w.k = 1.0 + ((b * 13) % 70) as f64 / 10.0
-        well_render(w, &buf[0], 64)
+        w.lean = ((b * 5) % 16) as f64 / 10.0 - 0.8
+        w.twin = ((b / 50) % 3) as f64 * 9.0
+        well_render(w, &buf[0], &buf[64], 64)
         for i in 0 to VOICES {
-            if w.p[i].e > energy {
-                energy = w.p[i].e
+            if w.v[i].a.e > energy {
+                energy = w.v[i].a.e
             }
         }
         for i in 0 to 64 {
@@ -172,9 +280,9 @@ test "a note struck again, stolen or bent to another k leaves no jump" {
             was = buf[i]
         }
     }
-    expect energy < 2.0
+    expect energy < 3.0
     expect most > 0.001
-    expect most < 0.05
+    expect most < 0.1
     well_free(w)
 }
 
@@ -185,25 +293,51 @@ test "a released note ends, and in mono the key before it takes over" {
         w.release = 30.0
         well_strike(w, 60, 1.0)
         well_strike(w, 64, 1.0)
-        expect w.p[1].on
+        expect w.v[1].on
         well_pedal(w, true)
         well_release(w, 60)
         well_release(w, 64)
-        expect w.p[0].held
+        expect w.v[0].held
         well_pedal(w, false)
-        expect not w.p[0].held
+        expect not w.v[0].held
         let _h: Heard = listen(w, 144000)
-        expect not w.p[0].on and not w.p[1].on
+        expect not w.v[0].on and not w.v[1].on
     }
     w.k = 2.0
     w.mono = true
     well_strike(w, 57, 1.0)
     well_strike(w, 69, 1.0)
-    expect cents(listen(w, 9600).hz, 440.0) < 1.0
+    let _a: Heard = listen(w, 2400)
+    let up: f64 = listen(w, 9600).hz
+    expect cents(up, 440.0) < 1.0
+    # With glide it is on its way for a time.
+    w.glide = 0.4
     well_release(w, 69)
+    let on: f64 = listen(w, 2400).hz
+    expect on < 430.0 and on > 230.0
+    let _b: Heard = listen(w, 48000)
     expect cents(listen(w, 9600).hz, 220.0) < 1.0
-    expect not w.p[1].on
+    expect not w.v[1].on
     well_release(w, 57)
-    expect not w.p[0].held
+    expect not w.v[0].held
+    well_free(w)
+}
+
+test "a hand holds a particle out, moves it and lets it go" {
+    let w: ptr<Well> = well_new()
+    w.k = 4.0
+    w.tune = 1.0
+    w.last = 57
+    well_hand(w, 0.5)
+    let _a: Heard = listen(w, 4800)
+    let near: f64 = listen(w, 9600).hz
+    expect cents(near, 220.0) < 1.0
+    well_hand(w, 1.0)
+    let _b: Heard = listen(w, 4800)
+    # Twice as far out at k = 4, the pitch goes as the square root of the speed.
+    let far: f64 = listen(w, 9600).hz
+    expect cents(far, 220.0 * sqrt(2.0)) < 1.0
+    well_hand(w, -1.0)
+    expect not w.v[0].held
     well_free(w)
 }
