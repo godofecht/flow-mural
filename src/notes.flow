@@ -1,0 +1,535 @@
+# @module mural.notes
+# What a player does, from MIDI 1.0, MPE and MIDI 2.0, for an instrument.
+#
+#     let m: ptr<Notes> = notes_new()
+#     let said: Said = notes_take(m, w0, w1)       # a Universal MIDI Packet, type 2 or 4
+#     if said.what == SAID_ON { ... }
+#     let up: f64 = note_bend(m, channel, note) + zone_bend(m, channel)
+#
+# A message comes in as the words of a Universal MIDI Packet. `notes_bytes` makes the word for a
+# MIDI 1.0 message. What starts or ends something comes back as a `Said`. What moves, such as bend
+# and pressure, is kept, and an instrument asks for it while a note sounds.
+#
+# Two kinds of control move a note. Its own are the per-note messages of MIDI 2.0 and, in MPE, all that
+# its channel gets. The others hold for the whole zone or channel. In MPE a note that was let go
+# no longer follows its own, so an instrument keeps the last values then.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+}
+
+export const SAID_NOTHING: i32 = 0
+export const SAID_ON: i32 = 1
+export const SAID_OFF: i32 = 2
+export const SAID_PEDAL: i32 = 3
+export const SAID_SOSTENUTO: i32 = 4
+export const SAID_SOFT: i32 = 5
+export const SAID_ALL_UP: i32 = 6
+export const SAID_SILENCE: i32 = 7
+# The sounding notes of this number keep their per-note values from now on.
+export const SAID_DETACH: i32 = 8
+
+# When MPE is in use: when the player's device says so, always, or never.
+export const MPE_AUTO: i32 = 0
+export const MPE_ON: i32 = 1
+export const MPE_OFF: i32 = 2
+
+# What was heard last, for a display.
+export const HEARD_NOTHING: i32 = 0
+export const HEARD_MIDI1: i32 = 1
+export const HEARD_MPE: i32 = 2
+export const HEARD_MIDI2: i32 = 3
+
+export struct Said {
+    what: i32,
+    channel: i32,
+    note: i32,
+    # The velocity from 0 to 1, or how far down a pedal is.
+    value: f64,
+    # The pitch in semitones that a note on names, where 69 is 440 Hz, or -1.
+    pitch: f64
+}
+
+# One channel's controls.
+export struct Channel {
+    # From -1 to 1.
+    bend: f64,
+    # In semitones, or -1 for the instrument's own.
+    range: f64,
+    note_range: f64,
+    # Pressure from 0 to 1. Slide, controller 74, from -1 to 1 with 0 in the middle.
+    press: f64,
+    slide: f64,
+    gain: f64,
+    coarse: f64,
+    fine: f64,
+    # The registered parameter that data entry sets, in MIDI 1.0.
+    param_high: i32,
+    param_low: i32,
+    data: i32
+}
+
+# The per-note controls of MIDI 2.0. `pitch` is in semitones, or -1.
+export struct PerNote {
+    bend: f64,
+    press: f64,
+    slide: f64,
+    gain: f64,
+    pan: f64,
+    pitch: f64
+}
+
+export struct Notes {
+    c: ptr<Channel>,
+    n: ptr<PerNote>,
+    # MPE_AUTO, MPE_ON or MPE_OFF, and the member channels a device asked for in each zone.
+    mode: i32,
+    lower: i32,
+    upper: i32,
+    # Bend ranges in semitones, for a channel and for a note.
+    range: f64,
+    note_range: f64,
+    # The modulation wheel, from 0 to 1.
+    wheel: f64,
+    heard: i32
+}
+
+export function notes_new() -> ptr<Notes> {
+    let m: ptr<Notes> = calloc(1, sizeof<Notes>()) as ptr<Notes>
+    m.c = calloc(16, sizeof<Channel>()) as ptr<Channel>
+    m.n = calloc(2048, sizeof<PerNote>()) as ptr<PerNote>
+    m.range = 2.0
+    m.note_range = 48.0
+    notes_reset(m)
+    return m
+}
+
+export function notes_free(m: ptr<Notes>) -> void {
+    free(m.c as ptr<void>)
+    free(m.n as ptr<void>)
+    free(m as ptr<void>)
+}
+
+function rest_note(p: ptr<PerNote>) -> void {
+    p.bend = 0.0
+    p.press = 0.0
+    p.slide = 0.0
+    p.gain = 1.0
+    p.pan = 0.0
+    p.pitch = -1.0
+}
+
+# Puts back what a player moves. Ranges and tunings stay.
+function rest_channel(m: ptr<Notes>, ch: i32) -> void {
+    let c: ptr<Channel> = &m.c[ch]
+    c.bend = 0.0
+    c.press = 0.0
+    c.slide = 0.0
+    c.gain = 1.0
+    c.param_high = 127
+    c.param_low = 127
+    for i in 0 to 128 {
+        let p: ptr<PerNote> = &m.n[ch * 128 + i]
+        let pitch: f64 = p.pitch
+        rest_note(p)
+        p.pitch = pitch
+    }
+}
+
+# All as it was at the start, with the zones a device asked for gone too.
+export function notes_reset(m: ptr<Notes>) -> void {
+    for ch in 0 to 16 {
+        rest_channel(m, ch)
+        m.c[ch].range = -1.0
+        m.c[ch].note_range = -1.0
+        m.c[ch].coarse = 0.0
+        m.c[ch].fine = 0.0
+        m.c[ch].data = 0
+    }
+    for i in 0 to 2048 {
+        rest_note(&m.n[i])
+    }
+    m.lower = 0
+    m.upper = 0
+    m.wheel = 0.0
+    m.heard = HEARD_NOTHING
+}
+
+# ---- zones ----------------------------------------------------------------------------------------
+
+function lower_members(m: ptr<Notes>) -> i32 {
+    if m.mode == MPE_OFF {
+        return 0
+    }
+    # Without a word from the device the lower zone has all the channels.
+    return if m.mode == MPE_ON and m.lower == 0 and m.upper == 0 { 15 } else { m.lower }
+}
+
+function upper_members(m: ptr<Notes>) -> i32 {
+    return if m.mode == MPE_OFF { 0 } else { m.upper }
+}
+
+export function mpe_in_use(m: ptr<Notes>) -> bool {
+    return lower_members(m) + upper_members(m) > 0
+}
+
+# The master channel of the zone that `ch` is a member of, or -1.
+export function master_of(m: ptr<Notes>, ch: i32) -> i32 {
+    if ch >= 1 and ch <= lower_members(m) {
+        return 0
+    }
+    if ch >= 0 and ch <= 14 and ch >= 15 - upper_members(m) {
+        return 15
+    }
+    return -1
+}
+
+# Whether a message to all of channel `ch` is meant for a note on channel `of`.
+export function governs(m: ptr<Notes>, ch: i32, of: i32) -> bool {
+    return ch < 0 or ch == of or master_of(m, of) == ch
+}
+
+# A device sets a zone. The newer one takes the channels it needs from the other.
+function set_zone(m: ptr<Notes>, ch: i32, members: i32) -> void {
+    let mut n: i32 = members
+    if n > 15 {
+        n = 15
+    }
+    if ch == 0 {
+        m.lower = n
+        if m.upper > 14 - n {
+            m.upper = if n >= 14 { 0 } else { 14 - n }
+        }
+    } else {
+        m.upper = n
+        if m.lower > 14 - n {
+            m.lower = if n >= 14 { 0 } else { 14 - n }
+        }
+    }
+    for i in 0 to 16 {
+        rest_channel(m, i)
+        m.c[i].range = -1.0
+    }
+}
+
+# ---- what a note asks while it sounds -------------------------------------------------------------
+
+function range_of(m: ptr<Notes>, ch: i32) -> f64 {
+    let r: f64 = m.c[ch].range
+    if r >= 0.0 {
+        return r
+    }
+    if master_of(m, ch) >= 0 {
+        return m.note_range
+    }
+    # The master channel bends by two semitones unless a device says otherwise.
+    return if mpe_in_use(m) and (ch == 0 or ch == 15) { 2.0 } else { m.range }
+}
+
+function channel_bend(m: ptr<Notes>, ch: i32) -> f64 {
+    let c: ptr<Channel> = &m.c[ch]
+    return c.bend * range_of(m, ch) + c.coarse + c.fine
+}
+
+# In semitones: what moves this one note.
+export function note_bend(m: ptr<Notes>, ch: i32, note: i32) -> f64 {
+    if ch < 0 {
+        return 0.0
+    }
+    let r: f64 = if m.c[ch].note_range >= 0.0 { m.c[ch].note_range } else { m.note_range }
+    let own: f64 = m.n[ch * 128 + note].bend * r
+    return if master_of(m, ch) >= 0 { own + channel_bend(m, ch) } else { own }
+}
+
+# In semitones: what moves all the notes of its zone or channel.
+export function zone_bend(m: ptr<Notes>, ch: i32) -> f64 {
+    if ch < 0 {
+        return 0.0
+    }
+    let master: i32 = master_of(m, ch)
+    return channel_bend(m, if master >= 0 { master } else { ch })
+}
+
+function larger(a: f64, b: f64) -> f64 {
+    return if a > b { a } else { b }
+}
+
+function within_one(x: f64) -> f64 {
+    return if x > 1.0 { 1.0 } else { if x < -1.0 { -1.0 } else { x } }
+}
+
+export function note_press(m: ptr<Notes>, ch: i32, note: i32) -> f64 {
+    if ch < 0 {
+        return 0.0
+    }
+    let own: f64 = m.n[ch * 128 + note].press
+    return if master_of(m, ch) >= 0 { larger(own, m.c[ch].press) } else { own }
+}
+
+export function zone_press(m: ptr<Notes>, ch: i32) -> f64 {
+    if ch < 0 {
+        return 0.0
+    }
+    let master: i32 = master_of(m, ch)
+    return m.c[if master >= 0 { master } else { ch }].press
+}
+
+export function note_slide(m: ptr<Notes>, ch: i32, note: i32) -> f64 {
+    if ch < 0 {
+        return 0.0
+    }
+    let own: f64 = m.n[ch * 128 + note].slide
+    return if master_of(m, ch) >= 0 { within_one(own + m.c[ch].slide) } else { own }
+}
+
+export function zone_slide(m: ptr<Notes>, ch: i32) -> f64 {
+    if ch < 0 {
+        return 0.0
+    }
+    let master: i32 = master_of(m, ch)
+    return m.c[if master >= 0 { master } else { ch }].slide
+}
+
+# Volume and expression, as a gain, and the place from -1 to 1.
+export function note_gain(m: ptr<Notes>, ch: i32, note: i32) -> f64 {
+    if ch < 0 {
+        return 1.0
+    }
+    let own: f64 = m.n[ch * 128 + note].gain
+    return if master_of(m, ch) >= 0 { own * m.c[ch].gain } else { own }
+}
+
+export function zone_gain(m: ptr<Notes>, ch: i32) -> f64 {
+    if ch < 0 {
+        return 1.0
+    }
+    let master: i32 = master_of(m, ch)
+    return m.c[if master >= 0 { master } else { ch }].gain
+}
+
+export function note_pan(m: ptr<Notes>, ch: i32, note: i32) -> f64 {
+    return if ch < 0 { 0.0 } else { m.n[ch * 128 + note].pan }
+}
+
+# The pitch a table of per-note pitches gives this number, in semitones, or -1.
+export function note_pitch(m: ptr<Notes>, ch: i32, note: i32) -> f64 {
+    return if ch < 0 { -1.0 } else { m.n[ch * 128 + note].pitch }
+}
+
+# ---- messages -------------------------------------------------------------------------------------
+
+function nothing_said() -> Said {
+    return Said { what: SAID_NOTHING, channel: 0, note: 0, value: 0.0, pitch: -1.0 }
+}
+
+function said(what: i32, ch: i32, note: i32, value: f64) -> Said {
+    return Said { what: what, channel: ch, note: note, value: value, pitch: -1.0 }
+}
+
+# A value with a middle, from -1 to 1.
+function around(x: i64, middle: i64) -> f64 {
+    let far: f64 = (x - middle) as f64
+    return if x > middle { far / ((middle - 1) as f64) } else { far / (middle as f64) }
+}
+
+# A registered parameter. `high` and `low` are the data bytes, `whole` the 32 bits of MIDI 2.0.
+function registered(m: ptr<Notes>, ch: i32, index: i32, high: i32, low: i32, whole: i64) -> Said {
+    if index == 0 {
+        let r: f64 = (high as f64) + (low as f64) / 100.0
+        let master: i32 = master_of(m, ch)
+        if master >= 0 {
+            # One member speaks for all of its zone.
+            for i in 0 to 16 {
+                if master_of(m, i) == master {
+                    m.c[i].range = r
+                }
+            }
+        } else {
+            m.c[ch].range = r
+        }
+    } elif index == 1 {
+        m.c[ch].fine = around(whole, 2147483648)
+    } elif index == 2 {
+        m.c[ch].coarse = (high - 64) as f64
+    } elif index == 6 {
+        if ch == 0 or ch == 15 {
+            set_zone(m, ch, high)
+            return said(SAID_ALL_UP, -1, 0, 0.0)
+        }
+    } elif index == 7 {
+        m.c[ch].note_range = (whole as f64) / 33554432.0
+    }
+    return nothing_said()
+}
+
+# A controller: its value from 0 to 1 and from -1 to 1.
+function control(m: ptr<Notes>, ch: i32, number: i32, x: f64, middle: f64) -> Said {
+    let member: bool = master_of(m, ch) >= 0
+    if number == 1 {
+        m.wheel = x
+    } elif number == 74 {
+        m.c[ch].slide = middle
+    } elif number == 11 {
+        m.c[ch].gain = x * x
+    } elif number == 64 or number == 66 or number == 67 {
+        # Pedals belong to the zone. A member channel has none.
+        if not member {
+            return said(if number == 64 { SAID_PEDAL } else { if number == 66 { SAID_SOSTENUTO } else { SAID_SOFT } }, ch, 0, x)
+        }
+    } elif number == 120 {
+        return said(SAID_SILENCE, ch, 0, 0.0)
+    } elif number == 121 {
+        for i in 0 to 16 {
+            if governs(m, ch, i) {
+                rest_channel(m, i)
+            }
+        }
+        m.wheel = 0.0
+    } elif number >= 123 {
+        return said(SAID_ALL_UP, ch, 0, 0.0)
+    }
+    return nothing_said()
+}
+
+# The controllers of MIDI 1.0 that pick a registered parameter and set it.
+function data_entry(m: ptr<Notes>, ch: i32, number: i32, v: i32) -> Said {
+    let c: ptr<Channel> = &m.c[ch]
+    if number == 101 {
+        c.param_high = v
+    } elif number == 100 {
+        c.param_low = v
+    } elif number == 99 or number == 98 {
+        # Another list of parameters, and none of them is known here.
+        c.param_high = 127
+        c.param_low = 127
+    } elif c.param_high == 0 and c.param_low < 7 {
+        if number == 6 {
+            c.data = v
+            return registered(m, ch, c.param_low, v, 0, (v as i64) * 33554432)
+        }
+        if c.param_low != 6 {
+            return registered(m, ch, c.param_low, c.data, v, (c.data as i64) * 33554432 + (v as i64) * 262144)
+        }
+    }
+    return nothing_said()
+}
+
+function take_one(m: ptr<Notes>, w: i32) -> Said {
+    let status: i32 = (w >> 20) & 15
+    let ch: i32 = (w >> 16) & 15
+    let a: i32 = (w >> 8) & 127
+    let b: i32 = w & 127
+    let x: f64 = (b as f64) / 127.0
+    m.heard = if master_of(m, ch) >= 0 { HEARD_MPE } else { HEARD_MIDI1 }
+    if status == 9 and b > 0 {
+        return said(SAID_ON, ch, a, x)
+    }
+    if status == 9 {
+        # MPE asks to read this as a release at half speed.
+        return said(SAID_OFF, ch, a, 0.5)
+    }
+    if status == 8 {
+        return said(SAID_OFF, ch, a, x)
+    }
+    if status == 10 {
+        m.n[ch * 128 + a].press = x
+    } elif status == 11 {
+        if a == 6 or a == 38 or (a >= 98 and a <= 101) {
+            return data_entry(m, ch, a, b)
+        }
+        return control(m, ch, a, x, around(b as i64, 64))
+    } elif status == 13 {
+        m.c[ch].press = (a as f64) / 127.0
+    } elif status == 14 {
+        m.c[ch].bend = around((a | (b << 7)) as i64, 8192)
+    }
+    return nothing_said()
+}
+
+function per_note(m: ptr<Notes>, ch: i32, note: i32, index: i32, x: f64, middle: f64, data: i64) -> void {
+    let p: ptr<PerNote> = &m.n[ch * 128 + note]
+    if index == 3 {
+        p.pitch = (data as f64) / 33554432.0
+    } elif index == 7 or index == 11 {
+        p.gain = x * x
+    } elif index == 10 {
+        p.pan = middle
+    } elif index == 74 {
+        p.slide = middle
+    }
+}
+
+function take_two(m: ptr<Notes>, w: i32, data: i64) -> Said {
+    let status: i32 = (w >> 20) & 15
+    let ch: i32 = (w >> 16) & 15
+    let a: i32 = (w >> 8) & 127
+    let b: i32 = w & 255
+    let x: f64 = (data as f64) / 4294967295.0
+    let middle: f64 = around(data, 2147483648)
+    m.heard = HEARD_MIDI2
+    if status == 9 or status == 8 {
+        let mut s: Said = said(if status == 9 { SAID_ON } else { SAID_OFF }, ch, a, ((data >> 16) as f64) / 65535.0)
+        if status == 9 and b == 3 {
+            s.pitch = ((data & 65535) as f64) / 512.0
+        }
+        if status == 9 and s.value <= 0.0 {
+            # Here a velocity of 0 is the softest note.
+            s.value = 1.0 / 65535.0
+        }
+        return s
+    }
+    if status == 0 {
+        per_note(m, ch, a, b, x, middle, data)
+    } elif status == 2 and a == 0 {
+        return registered(m, ch, b & 127, ((data >> 25) & 127) as i32, ((data >> 18) & 127) as i32, data)
+    } elif status == 6 {
+        m.n[ch * 128 + a].bend = middle
+    } elif status == 10 {
+        m.n[ch * 128 + a].press = x
+    } elif status == 11 {
+        # MIDI 2.0 has messages of its own for these.
+        if not (a == 6 or a == 38 or (a >= 98 and a <= 101)) {
+            return control(m, ch, a, x, middle)
+        }
+    } elif status == 13 {
+        m.c[ch].press = x
+    } elif status == 14 {
+        m.c[ch].bend = middle
+    } elif status == 15 {
+        # Bit 1 lets go of the notes that sound, then bit 0 puts the controls back. An instrument
+        # that hears of the first takes the values as they are now, so it calls `notes_settle` after
+        # that.
+        let mut s: Said = said(if (b & 2) != 0 { SAID_DETACH } else { SAID_NOTHING }, ch, a, (b & 1) as f64)
+        if s.what == SAID_NOTHING and (b & 1) != 0 {
+            notes_settle(m, ch, a)
+        }
+        return s
+    }
+    return nothing_said()
+}
+
+# Puts back the per-note controls of one number. An instrument calls it after SAID_DETACH, when
+# `value` is 1 and it has kept what its notes had.
+export function notes_settle(m: ptr<Notes>, ch: i32, note: i32) -> void {
+    rest_note(&m.n[ch * 128 + note])
+}
+
+# The word for a MIDI 1.0 message.
+export function notes_bytes(status: i32, a: i32, b: i32) -> i64 {
+    return 536870912 + (((status & 255) << 16) | ((a & 127) << 8) | (b & 127)) as i64
+}
+
+# Takes the words of a Universal MIDI Packet, each from 0 to 4294967295. The second is 0 for MIDI
+# 1.0. Packets of other types say nothing.
+export function notes_take(m: ptr<Notes>, w0: i64, w1: i64) -> Said {
+    let kind: i64 = (w0 >> 28) & 15
+    let low: i32 = (w0 & 268435455) as i32
+    if kind == 2 {
+        return take_one(m, low)
+    }
+    if kind == 4 {
+        return take_two(m, low, w1 & 4294967295)
+    }
+    return nothing_said()
+}

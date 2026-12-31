@@ -1,0 +1,173 @@
+# mural.notes against the MIDI 1.0, MPE 1.0 and MIDI 2.0 documents.
+import mural.notes { Notes, Said, notes_new, notes_free, notes_take, notes_bytes, notes_settle, note_bend, zone_bend, note_press, zone_press, note_slide, zone_slide, note_gain, note_pan, note_pitch, master_of, governs, mpe_in_use, SAID_NOTHING, SAID_ON, SAID_OFF, SAID_PEDAL, SAID_ALL_UP, SAID_DETACH, MPE_ON, MPE_OFF, HEARD_MPE, HEARD_MIDI2 }
+
+extern {
+    function fabs(x: f64) -> f64
+}
+
+function near(a: f64, b: f64) -> bool {
+    return fabs(a - b) < 0.0001
+}
+
+function one(m: ptr<Notes>, status: i32, a: i32, b: i32) -> Said {
+    return notes_take(m, notes_bytes(status, a, b), 0)
+}
+
+# A MIDI 2.0 packet: the status byte, two index bytes and the data.
+function two(m: ptr<Notes>, status: i32, a: i32, b: i32, data: i64) -> Said {
+    return notes_take(m, 1073741824 + (((status << 16) | (a << 8) | b) as i64), data)
+}
+
+# The configuration message as the MPE document writes it.
+function zone(m: ptr<Notes>, ch: i32, members: i32) -> Said {
+    let _a: Said = one(m, 0xB0 | ch, 0x64, 6)
+    let _b: Said = one(m, 0xB0 | ch, 0x65, 0)
+    return one(m, 0xB0 | ch, 6, members)
+}
+
+test "MIDI 1.0 notes, pedal and bend on a plain channel" {
+    let m: ptr<Notes> = notes_new()
+    let mut s: Said = one(m, 0x92, 60, 127)
+    expect s.what == SAID_ON and s.channel == 2 and s.note == 60 and near(s.value, 1.0) and s.pitch < 0.0
+    s = one(m, 0x92, 60, 0)
+    expect s.what == SAID_OFF and near(s.value, 0.5)
+    s = one(m, 0x82, 60, 127)
+    expect s.what == SAID_OFF and near(s.value, 1.0)
+    s = one(m, 0xB2, 64, 127)
+    expect s.what == SAID_PEDAL and near(s.value, 1.0)
+    let _a: Said = one(m, 0xE2, 127, 127)
+    expect near(zone_bend(m, 2), 2.0) and near(note_bend(m, 2, 60), 0.0) and near(zone_bend(m, 3), 0.0)
+    let _b: Said = one(m, 0xE2, 0, 0)
+    expect near(zone_bend(m, 2), -2.0)
+    let _c: Said = one(m, 0xE2, 0, 64)
+    expect zone_bend(m, 2) == 0.0
+    notes_free(m)
+}
+
+test "registered parameters set the bend range and the tuning" {
+    let m: ptr<Notes> = notes_new()
+    let _a: Said = one(m, 0xB0, 101, 0)
+    let _b: Said = one(m, 0xB0, 100, 0)
+    let _c: Said = one(m, 0xB0, 6, 12)
+    let _d: Said = one(m, 0xE0, 127, 127)
+    expect near(zone_bend(m, 0), 12.0)
+    let _e: Said = one(m, 0xB0, 38, 50)
+    expect near(zone_bend(m, 0), 12.5)
+    let _f: Said = one(m, 0xE0, 0, 64)
+    let _g: Said = one(m, 0xB0, 100, 2)
+    let _h: Said = one(m, 0xB0, 6, 63)
+    expect near(zone_bend(m, 0), -1.0)
+    # After an assignable parameter is picked, data entry means nothing here.
+    let _i: Said = one(m, 0xB0, 99, 0)
+    let _j: Said = one(m, 0xB0, 6, 90)
+    expect near(zone_bend(m, 0), -1.0)
+    notes_free(m)
+}
+
+test "a zone comes from the configuration message, and the newer one wins" {
+    let m: ptr<Notes> = notes_new()
+    expect not mpe_in_use(m) and master_of(m, 1) == -1
+    expect zone(m, 0, 7).what == SAID_ALL_UP
+    expect master_of(m, 0) == -1 and master_of(m, 1) == 0 and master_of(m, 7) == 0 and master_of(m, 8) == -1
+    let _a: Said = zone(m, 15, 7)
+    expect master_of(m, 7) == 0 and master_of(m, 8) == 15 and master_of(m, 14) == 15 and master_of(m, 15) == -1
+    let _b: Said = zone(m, 15, 10)
+    expect m.lower == 4 and m.upper == 10
+    let _c: Said = zone(m, 0, 15)
+    expect master_of(m, 15) == 0 and m.upper == 0
+    # On any other channel it is no configuration.
+    expect zone(m, 3, 5).what == SAID_NOTHING and m.lower == 15
+    m.mode = MPE_OFF
+    expect not mpe_in_use(m)
+    m.mode = MPE_ON
+    let _d: Said = zone(m, 0, 0)
+    expect master_of(m, 15) == 0
+    notes_free(m)
+}
+
+test "in MPE a member channel moves its note and the master moves all" {
+    let m: ptr<Notes> = notes_new()
+    let _z: Said = zone(m, 0, 15)
+    # The quarter tone of the MPE document: E2 2B 41.
+    let _a: Said = one(m, 0xE2, 0x2B, 0x41)
+    expect fabs(note_bend(m, 2, 60) - 1.0) < 0.01 and note_bend(m, 3, 60) == 0.0
+    let _b: Said = one(m, 0xE0, 127, 127)
+    expect near(zone_bend(m, 2), 2.0) and near(zone_bend(m, 3), 2.0) and note_bend(m, 3, 60) == 0.0
+    let _c: Said = one(m, 0xD2, 127, 0)
+    expect near(note_press(m, 2, 60), 1.0) and note_press(m, 3, 60) == 0.0 and zone_press(m, 2) == 0.0
+    let _d: Said = one(m, 0xB2, 74, 64)
+    expect note_slide(m, 2, 60) == 0.0
+    let _e: Said = one(m, 0xB2, 74, 127)
+    expect near(note_slide(m, 2, 60), 1.0) and note_slide(m, 3, 60) == 0.0
+    let _f: Said = one(m, 0xB0, 74, 0)
+    expect near(zone_slide(m, 3), -1.0)
+    # A member has no pedal. The range of one member holds for its zone.
+    expect one(m, 0xB2, 64, 127).what == SAID_NOTHING and one(m, 0xB0, 64, 127).what == SAID_PEDAL
+    let _g: Said = one(m, 0xB3, 101, 0)
+    let _h: Said = one(m, 0xB3, 100, 0)
+    let _i: Said = one(m, 0xB3, 6, 24)
+    let _j: Said = one(m, 0xE5, 127, 127)
+    expect near(note_bend(m, 5, 60), 24.0)
+    expect governs(m, 0, 5) and governs(m, 5, 5) and not governs(m, 4, 5)
+    expect m.heard == HEARD_MPE
+    notes_free(m)
+}
+
+test "MIDI 2.0 notes have sixteen bits of velocity and a pitch of their own" {
+    let m: ptr<Notes> = notes_new()
+    let mut s: Said = two(m, 0x91, 60, 0, 0x7FFF * 65536)
+    expect s.what == SAID_ON and s.channel == 1 and fabs(s.value - 0.5) < 0.0001 and s.pitch < 0.0
+    # Attribute 3 names a pitch in steps of 1/512 semitone.
+    s = two(m, 0x91, 60, 3, 0xFFFF * 65536 + 69 * 512 + 256)
+    expect s.pitch == 69.5 and near(s.value, 1.0)
+    s = two(m, 0x91, 60, 0, 0)
+    expect s.what == SAID_ON and s.value > 0.0
+    s = two(m, 0x81, 60, 0, 65535 * 65536)
+    expect s.what == SAID_OFF and near(s.value, 1.0)
+    expect m.heard == HEARD_MIDI2
+    notes_free(m)
+}
+
+test "MIDI 2.0 moves one note of a channel" {
+    let m: ptr<Notes> = notes_new()
+    let _a: Said = two(m, 0x60, 60, 0, 4294967295)
+    expect near(note_bend(m, 0, 60), 48.0) and note_bend(m, 0, 61) == 0.0 and zone_bend(m, 0) == 0.0
+    # The range of per-note bend is a fixed point number with 25 bits after the point.
+    let _b: Said = two(m, 0x20, 0, 7, 33554432 * 12 + 16777216)
+    expect near(note_bend(m, 0, 60), 12.5)
+    let _c: Said = two(m, 0x20, 0, 0, 33554432 * 7 + 262144 * 25)
+    let _d: Said = two(m, 0xE0, 0, 0, 0)
+    expect near(zone_bend(m, 0), -7.25)
+    let _e: Said = two(m, 0xA0, 60, 0, 4294967295)
+    expect near(note_press(m, 0, 60), 1.0) and note_press(m, 0, 61) == 0.0
+    let _f: Said = two(m, 0x00, 60, 74, 0)
+    expect near(note_slide(m, 0, 60), -1.0)
+    let _g: Said = two(m, 0x00, 60, 3, 33554432 * 61 + 8388608)
+    expect near(note_pitch(m, 0, 60), 61.25) and note_pitch(m, 0, 61) < 0.0
+    let _h: Said = two(m, 0x00, 60, 10, 0)
+    expect near(note_pan(m, 0, 60), -1.0)
+    let _i: Said = two(m, 0x00, 60, 7, 0)
+    expect note_gain(m, 0, 60) == 0.0
+    # Reset puts all of it back. Detach is for the instrument to carry out first.
+    let _j: Said = two(m, 0xF0, 60, 1, 0)
+    expect note_bend(m, 0, 60) == 0.0 and note_pitch(m, 0, 60) < 0.0 and note_gain(m, 0, 60) == 1.0
+    let _k: Said = two(m, 0x60, 60, 0, 4294967295)
+    let s: Said = two(m, 0xF0, 60, 3, 0)
+    expect s.what == SAID_DETACH and s.value == 1.0 and note_bend(m, 0, 60) > 1.0
+    notes_settle(m, 0, 60)
+    expect note_bend(m, 0, 60) == 0.0
+    notes_free(m)
+}
+
+test "MIDI 2.0 sets a zone too, and other packets say nothing" {
+    let m: ptr<Notes> = notes_new()
+    expect two(m, 0x20, 0, 6, 33554432 * 15).what == SAID_ALL_UP and m.lower == 15
+    # Data entry of MIDI 1.0 has no meaning in MIDI 2.0.
+    let _a: Said = two(m, 0xB0, 101, 0, 0)
+    let _b: Said = two(m, 0xB0, 100, 0, 0)
+    let _c: Said = two(m, 0xB0, 6, 0, 0)
+    expect m.lower == 15
+    expect notes_take(m, 0, 0).what == SAID_NOTHING
+    expect notes_take(m, 805306368 + 9 * 1048576, 123).what == SAID_NOTHING
+    notes_free(m)
+}
