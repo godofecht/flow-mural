@@ -1,0 +1,429 @@
+# How the instrument of examples/kdial follows a player: MPE, MIDI 2.0, routes, and what the later
+# dials do to the sound.
+import mural.notes { notes_take, notes_bytes, MPE_ON }
+import kdial.well { Well, Voice, well_new, well_free, well_rate, well_on, well_off, well_strike, well_release, well_hear, well_feel, VOICES, FEEL_TUNING, FEEL_PRESSURE, FEEL_CHOKE }
+import kdial.render { well_render }
+import kdial.route { Route, FROM_PRESS, FROM_SLIDE, FROM_VELOCITY, FROM_ENVELOPE, INTO_K, INTO_BOW, INTO_PITCH, INTO_CUTOFF, INTO_PAN }
+import kdial.scale { scale_pitch }
+
+extern {
+    function fabs(x: f64) -> f64
+    function log(x: f64) -> f64
+    function pow(x: f64, y: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function printf(fmt: string, ...) -> i32
+}
+
+struct Sound {
+    hz: f64,
+    left: f64,
+    right: f64,
+    top: f64,
+    # The size of the second difference against the size of the sound. The tenth overtone weighs a
+    # hundred times what the first does.
+    bright: f64
+}
+
+function run(w: ptr<Well>, blocks: i32) -> Sound {
+    let mut l: array<f64, 64> = [0.0; 64]
+    let mut r: array<f64, 64> = [0.0; 64]
+    let mut s: Sound = Sound { hz: 0.0, left: 0.0, right: 0.0, top: 0.0, bright: 0.0 }
+    let mut was: f64 = 0.0
+    let mut before: f64 = 0.0
+    let mut seen: i32 = 0
+    let mut first: f64 = -1.0
+    let mut last: f64 = 0.0
+    let mut turns: i32 = -1
+    for b in 0 to blocks {
+        well_render(w, &l[0], &r[0], 64)
+        for i in 0 to 64 {
+            let at: f64 = (b * 64 + i) as f64
+            if was < 0.0 and l[i] >= 0.0 {
+                last = at + was / (was - l[i])
+                if first < 0.0 {
+                    first = last
+                }
+                turns = turns + 1
+            }
+            s.left = s.left + l[i] * l[i]
+            s.right = s.right + r[i] * r[i]
+            seen = seen + 1
+            if seen > 2 {
+                let curve: f64 = l[i] - 2.0 * was + before
+                s.bright = s.bright + curve * curve
+            }
+            if fabs(l[i]) > s.top {
+                s.top = fabs(l[i])
+            }
+            before = was
+            was = l[i]
+        }
+    }
+    if turns > 0 {
+        s.hz = (turns as f64) * w.rate / (last - first)
+    }
+    s.bright = if s.left > 0.0 { sqrt(s.bright / s.left) } else { 0.0 }
+    s.left = sqrt(s.left / ((blocks * 64) as f64))
+    s.right = sqrt(s.right / ((blocks * 64) as f64))
+    return s
+}
+
+function plain() -> ptr<Well> {
+    let w: ptr<Well> = well_new()
+    w.drive = 0.2
+    return w
+}
+
+function midi1(w: ptr<Well>, status: i32, a: i32, b: i32) -> void {
+    well_hear(w, notes_take(w.m, notes_bytes(status, a, b), 0))
+}
+
+function midi2(w: ptr<Well>, status: i32, a: i32, b: i32, data: i64) -> void {
+    well_hear(w, notes_take(w.m, 1073741824 + (((status << 16) | (a << 8) | b) as i64), data))
+}
+
+function off_by(hz: f64, note: f64) -> f64 {
+    return fabs(1200.0 * log(hz / 440.0) / log(2.0) - 100.0 * (note - 69.0))
+}
+
+test "in MPE one finger bends and the other stays, from the first sample" {
+    let w: ptr<Well> = plain()
+    w.m.mode = MPE_ON
+    # Twelve semitones up of forty-eight, before the note.
+    midi1(w, 0xE1, 0, 80)
+    midi1(w, 0x91, 57, 100)
+    midi1(w, 0x92, 57, 100)
+    expect w.v[0].on and w.v[1].on and w.v[0].channel == 1 and w.v[1].channel == 2
+    let _a: Sound = run(w, 4)
+    expect fabs(w.v[0].hz / 440.0 - 1.0) < 0.002 and fabs(w.v[1].hz / 220.0 - 1.0) < 0.0001
+    # The master bends both by its two semitones.
+    midi1(w, 0xE0, 127, 127)
+    let _b: Sound = run(w, 40)
+    expect off_by(w.v[1].hz, 59.0) < 1.0 and off_by(w.v[0].hz, 71.0) < 5.0
+    midi1(w, 0xE0, 0, 64)
+    # When its key goes up a note no longer follows its channel, but it follows the master.
+    midi1(w, 0x81, 57, 64)
+    midi1(w, 0xE1, 0, 64)
+    let _c: Sound = run(w, 40)
+    expect off_by(w.v[0].hz, 69.0) < 5.0
+    midi1(w, 0xE0, 127, 127)
+    let _d: Sound = run(w, 40)
+    expect off_by(w.v[0].hz, 71.0) < 5.0
+    well_free(w)
+}
+
+test "a pedal holds a finger's note and what the finger did last" {
+    let w: ptr<Well> = plain()
+    w.m.mode = MPE_ON
+    midi1(w, 0xB0, 64, 127)
+    midi1(w, 0xE1, 0, 80)
+    midi1(w, 0x91, 57, 100)
+    midi1(w, 0x81, 57, 64)
+    midi1(w, 0xE1, 0, 64)
+    let _a: Sound = run(w, 40)
+    expect w.v[0].held and off_by(w.v[0].hz, 69.0) < 5.0
+    # A new note on the same channel has a voice of its own.
+    midi1(w, 0x91, 64, 100)
+    let _b: Sound = run(w, 40)
+    expect w.v[1].on and off_by(w.v[1].hz, 64.0) < 1.0 and off_by(w.v[0].hz, 69.0) < 5.0
+    midi1(w, 0xB0, 64, 0)
+    expect not w.v[0].held and w.v[1].held
+    well_free(w)
+}
+
+test "fifteen fingers sound at once" {
+    let w: ptr<Well> = plain()
+    w.m.mode = MPE_ON
+    w.voices = 16
+    for i in 1 to 16 {
+        midi1(w, 0x90 | i, 40 + i * 2, 90)
+    }
+    let _a: Sound = run(w, 10)
+    let mut n: i32 = 0
+    for i in 0 to VOICES {
+        if w.v[i].on and w.v[i].held {
+            n = n + 1
+        }
+    }
+    expect n == 15
+    # With fewer voices the ones that are left over end.
+    w.voices = 4
+    w.release = 60.0
+    let _b: Sound = run(w, 800)
+    n = 0
+    for i in 0 to VOICES {
+        if w.v[i].on {
+            n = n + 1
+        }
+    }
+    expect n == 4
+    well_free(w)
+}
+
+test "MIDI 2.0 bends one note of a chord on one channel, and names pitches" {
+    let w: ptr<Well> = plain()
+    midi2(w, 0x90, 57, 0, 0xC000 * 65536)
+    midi2(w, 0x90, 60, 3, 0xC000 * 65536 + 60 * 512 + 256)
+    midi2(w, 0x20, 0, 7, 33554432 * 2)
+    midi2(w, 0x60, 57, 0, 4294967295)
+    let _a: Sound = run(w, 40)
+    expect off_by(w.v[0].hz, 59.0) < 0.5 and off_by(w.v[1].hz, 60.5) < 0.01
+    # A table of pitches holds for the notes that come after it.
+    midi2(w, 0x00, 64, 3, 33554432 * 64 + 8388608)
+    midi2(w, 0x90, 64, 0, 0x8000 * 65536)
+    let _b: Sound = run(w, 4)
+    expect off_by(w.v[2].hz, 64.25) < 0.01
+    # Detached, a note keeps its bend, and a new one of its number starts beside it without one.
+    midi2(w, 0xF0, 57, 3, 0)
+    midi2(w, 0x90, 57, 0, 0x8000 * 65536)
+    let _c: Sound = run(w, 40)
+    expect off_by(w.v[0].hz, 59.0) < 0.5 and w.v[3].on and off_by(w.v[3].hz, 57.0) < 0.01
+    well_free(w)
+}
+
+test "velocity has more steps than seven bits can say" {
+    let w: ptr<Well> = plain()
+    midi2(w, 0x90, 57, 0, 0x8000 * 65536)
+    midi2(w, 0x90, 58, 0, 0x8010 * 65536)
+    let _a: Sound = run(w, 20)
+    expect w.v[1].a.e > w.v[0].a.e and w.v[1].a.e < w.v[0].a.e * 1.002
+    well_free(w)
+}
+
+test "pressure bows a particle, and it sinks back when the finger is light" {
+    let w: ptr<Well> = plain()
+    w.held = 8.0
+    w.routes[0] = Route { source: FROM_PRESS, target: INTO_BOW, amount: 1.0 }
+    midi1(w, 0x90, 57, 20)
+    midi1(w, 0xD0, 102, 0)
+    let _a: Sound = run(w, 400)
+    let held: f64 = sqrt(w.v[0].a.e)
+    expect held > 0.72 and held < 0.82
+    midi1(w, 0xD0, 0, 0)
+    let _b: Sound = run(w, 400)
+    expect sqrt(w.v[0].a.e) < 0.1
+    # Let go, the bow no longer reaches it.
+    midi1(w, 0xD0, 127, 0)
+    let _c: Sound = run(w, 100)
+    midi1(w, 0x80, 57, 0)
+    let _d: Sound = run(w, 4000)
+    expect not w.v[0].on
+    well_free(w)
+}
+
+test "a route gives each voice its own k" {
+    let w: ptr<Well> = plain()
+    w.m.mode = MPE_ON
+    w.routes[1] = Route { source: FROM_SLIDE, target: INTO_K, amount: 0.5 }
+    midi1(w, 0xB1, 74, 127)
+    midi1(w, 0x91, 50, 100)
+    midi1(w, 0x92, 57, 100)
+    let _a: Sound = run(w, 40)
+    expect fabs(w.v[0].k - 2.0 * pow(2.0, 1.5)) < 0.001 and w.v[1].k == 2.0
+    well_free(w)
+}
+
+test "what a host says about a note reaches that note alone" {
+    let w: ptr<Well> = plain()
+    well_on(w, 7, 0, 57, 0.8, -1.0, 0.0)
+    well_on(w, 8, 0, 60, 0.8, -1.0, 0.0)
+    well_feel(w, 7, -1, -1, FEEL_TUNING, 1.5)
+    let _a: Sound = run(w, 20)
+    expect off_by(w.v[0].hz, 58.5) < 0.01 and off_by(w.v[1].hz, 60.0) < 0.01
+    well_feel(w, -1, -1, -1, FEEL_PRESSURE, 0.5)
+    let _b: Sound = run(w, 100)
+    expect w.v[0].press > 0.49 and w.v[1].press > 0.49
+    well_off(w, 8, -1, -1, 0.5)
+    expect w.v[0].held and not w.v[1].held
+    well_feel(w, 7, -1, -1, FEEL_CHOKE, 0.0)
+    expect not w.v[0].on
+    well_free(w)
+}
+
+test "legato moves the particle and does not pluck it" {
+    let w: ptr<Well> = plain()
+    w.mono = true
+    w.legato = true
+    w.held = 3.0
+    well_strike(w, 57, 1.0)
+    let _a: Sound = run(w, 300)
+    let e: f64 = w.v[0].a.e
+    well_strike(w, 64, 1.0)
+    let _b: Sound = run(w, 4)
+    expect w.v[0].a.e < e and off_by(w.v[0].hz, 64.0) < 0.01
+    well_release(w, 64)
+    let _c: Sound = run(w, 4)
+    expect w.v[0].held and off_by(w.v[0].hz, 57.0) < 0.01
+    # With no other key down it is plucked.
+    well_release(w, 57)
+    well_strike(w, 57, 1.0)
+    let _d: Sound = run(w, 20)
+    expect w.v[0].a.e > e
+    well_free(w)
+}
+
+test "scales keep A and move the rest" {
+    for s in 0 to 6 {
+        for r in 0 to 12 {
+            expect fabs(scale_pitch(s, r, 69) - 69.0) < 0.000001
+        }
+    }
+    # A pure third and fifth in C.
+    expect fabs(scale_pitch(1, 0, 64) - scale_pitch(1, 0, 60) - 3.8631) < 0.001
+    expect fabs(scale_pitch(1, 0, 67) - scale_pitch(1, 0, 60) - 7.0196) < 0.001
+    let w: ptr<Well> = plain()
+    w.scale = 1
+    well_strike(w, 60, 0.8)
+    let _a: Sound = run(w, 4)
+    expect off_by(w.v[0].hz, scale_pitch(1, 0, 60)) < 0.01
+    well_free(w)
+}
+
+test "heat brings a particle to one warmth from above and below, and goes with the key" {
+    let mut means: array<f64, 2> = [0.0; 2]
+    for i in 0 to 2 {
+        let w: ptr<Well> = plain()
+        w.heat = 0.8
+        well_strike(w, 57, [0.1, 1.0][i] * 2.0)
+        let _a: Sound = run(w, 1500)
+        let mut sum: f64 = 0.0
+        for b in 0 to 12000 {
+            let mut l: array<f64, 64> = [0.0; 64]
+            let mut r: array<f64, 64> = [0.0; 64]
+            well_render(w, &l[0], &r[0], 64)
+            sum = sum + w.v[0].a.e
+        }
+        means[i] = sum / 12000.0
+        well_release(w, 57)
+        let _b: Sound = run(w, 5000)
+        expect not w.v[0].on
+        well_free(w)
+    }
+    let ok: bool = means[0] > 0.35 and means[0] < 0.75 and means[1] > 0.35 and means[1] < 0.75
+    if not ok {
+        let _p: i32 = printf("warmth %.3f and %.3f\n", means[0], means[1])
+    }
+    expect ok
+}
+
+test "the filter darkens, the envelope opens it, and open it is not there" {
+    let mut bright: array<f64, 3> = [0.0; 3]
+    for i in 0 to 3 {
+        let w: ptr<Well> = plain()
+        w.k = 8.0
+        w.tone = 1.0
+        w.cut = [1.0, 0.4, 0.4][i]
+        w.fall = 0.4
+        if i == 2 {
+            w.routes[2] = Route { source: FROM_ENVELOPE, target: INTO_CUTOFF, amount: 0.5 }
+        }
+        well_strike(w, 45, 0.8)
+        bright[i] = run(w, 60).bright
+        if i == 2 {
+            # By now the envelope has fallen.
+            let _a: Sound = run(w, 1500)
+            let after: Sound = run(w, 60)
+            expect after.bright < bright[2] * 0.8
+        }
+        well_free(w)
+    }
+    # The first partial alone would give 0.000207.
+    let floor: f64 = 0.000207
+    expect bright[1] - floor < (bright[0] - floor) * 0.3 and bright[2] - floor > (bright[1] - floor) * 3.0
+}
+
+test "spread and a route to pan place the voices" {
+    let w: ptr<Well> = plain()
+    w.spread = 1.0
+    well_strike(w, 57, 0.8)
+    let s: Sound = run(w, 100)
+    expect fabs(s.left - s.right) > 0.2 * s.left
+    well_free(w)
+    let p: ptr<Well> = plain()
+    p.routes[0] = Route { source: FROM_VELOCITY, target: INTO_PAN, amount: 1.0 }
+    well_strike(p, 57, 1.0)
+    let t: Sound = run(p, 100)
+    expect t.left < 0.0001 and t.right > 0.05
+    well_free(p)
+}
+
+test "vibrato and a route to pitch move the pitch as far as they say" {
+    let w: ptr<Well> = plain()
+    w.vibrato = 1.0
+    w.vibrato_hz = 5.0
+    well_strike(w, 57, 0.8)
+    let mut high: f64 = 0.0
+    let mut low: f64 = 100000.0
+    for b in 0 to 400 {
+        let _s: Sound = run(w, 1)
+        if w.v[0].hz > high {
+            high = w.v[0].hz
+        }
+        if w.v[0].hz < low {
+            low = w.v[0].hz
+        }
+    }
+    expect off_by(high, 58.0) < 1.0 and off_by(low, 56.0) < 1.0
+    well_free(w)
+}
+
+test "the echo comes back on the other side, and ends in silence" {
+    let w: ptr<Well> = plain()
+    w.release = 60.0
+    w.after.echo = 1.0
+    w.after.echo_time = 0.25
+    w.after.echo_back = 0.5
+    let _q: Sound = run(w, 100)
+    well_strike(w, 69, 0.8)
+    let _a: Sound = run(w, 4)
+    well_release(w, 69)
+    let _b: Sound = run(w, 150)
+    # 154 blocks are 0.205 s: the note is over and the first echo has yet to come.
+    let gap: Sound = run(w, 20)
+    let first: Sound = run(w, 100)
+    let _c: Sound = run(w, 90)
+    let second: Sound = run(w, 100)
+    expect gap.left < 0.001 and first.left > 0.01 and first.right < first.left * 0.05
+    expect second.right > 0.003 and second.left < second.right * 0.05
+    let _d: Sound = run(w, 20000)
+    expect run(w, 10).top == 0.0
+    well_free(w)
+}
+
+test "the space rings as long as it says" {
+    let w: ptr<Well> = plain()
+    w.release = 60.0
+    w.after.space = 1.0
+    w.after.space_time = 1.5
+    let _q: Sound = run(w, 100)
+    well_strike(w, 57, 1.0)
+    let _a: Sound = run(w, 40)
+    well_release(w, 57)
+    let _b: Sound = run(w, 300)
+    let early: Sound = run(w, 150)
+    let _c: Sound = run(w, 225)
+    let late: Sound = run(w, 150)
+    # Half a second later it should be 20 dB down. The high end goes a little sooner.
+    let fall: f64 = 20.0 * log(early.left / late.left) / log(10.0)
+    if fall < 17.0 or fall > 27.0 {
+        let _p: i32 = printf("%.1f dB in half a second\n", fall)
+        expect false
+    }
+    well_free(w)
+}
+
+test "a synced sway follows the bars of the song" {
+    let w: ptr<Well> = plain()
+    w.sway = 1.0
+    w.sway_beats = 4.0
+    w.plays = true
+    w.bpm = 120.0
+    w.beats = 9.0
+    let _a: Sound = run(w, 1)
+    # One beat into a bar of four the sine is at its top.
+    expect fabs(w.k_now - 4.0) < 0.01
+    w.beats = 11.0
+    let _b: Sound = run(w, 1)
+    expect w.k_now == 1.0
+    well_free(w)
+}

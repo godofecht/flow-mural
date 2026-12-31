@@ -8,6 +8,9 @@
 # Two things keep the pitch true. A cycle has at least PER_CYCLE steps, however high the note. And
 # after each step the particle is put back on the orbit of its energy.
 #
+# A particle can be warm. It then gets a small random kick each sample, and friction to match, so it
+# settles at one temperature however it was struck.
+#
 # A well can lean. Its right wall is then 1 + lean times as far away and its left wall 1 - lean, so one
 # half of the cycle takes longer and the other shorter. The whole takes as long as before.
 
@@ -33,8 +36,15 @@ export struct Particle {
     push: f64,
     # The part of the next sample that is known already.
     next_x: f64,
-    next_u: f64
+    next_u: f64,
+    # How tightly it is coupled to the heat, from 0 to 1, and its random numbers.
+    warm: f64,
+    seed: i64
 }
+
+# The mean of the speed squared that heat settles at, and the friction of a full coupling, each second.
+const TEMPER: f64 = 0.3
+const COUPLING: f64 = 6.0
 
 # How far a particle of energy e swings, from 0 to 1.
 export function reach(k: f64, e: f64) -> f64 {
@@ -82,7 +92,7 @@ export function particle_run(p: ptr<Particle>, k: f64, lean: f64, lean_step: f64
     let h: f64 = ONCE_ROUND * base / whole * (1.0 - share * share * sure / 24.0)
     # A change of k can give a particle more energy than the hardest pluck. That goes at
     # once, the more of it the faster.
-    let slow: f64 = exp(-(friction + (if p.e > 1.0 { 800.0 * (p.e - 1.0) } else { 0.0 })) / whole)
+    let slow: f64 = exp(-(friction + COUPLING * p.warm + (if p.e > 1.0 { 800.0 * (p.e - 1.0) } else { 0.0 })) / whole)
     let gain: f64 = p.push / whole
     # Steps right and left of the middle.
     let hr: f64 = h / (1.0 + lean)
@@ -95,12 +105,20 @@ export function particle_run(p: ptr<Particle>, k: f64, lean: f64, lean_step: f64
     # |x|^(k-1), kept from one step to the next.
     let mut bend: f64 = if x != 0.0 { pow(fabs(x), k - 1.0) } else { rest }
     let each: f64 = 1.0 / (parts as f64)
+    # The kicks of a second add up to a variance of twice the friction times the temperature.
+    let kick: f64 = if p.warm > 0.0 { sqrt(24.0 * COUPLING * p.warm * TEMPER / rate) } else { 0.0 }
+    let mut seed: i64 = p.seed
     for i in 0 to frames {
         let mut sum_x: f64 = p.next_x
         let mut sum_u: f64 = p.next_u
         let mut next_x: f64 = 0.0
         let mut next_u: f64 = 0.0
         let leans: f64 = lean + lean_step * (i as f64)
+        if kick > 0.0 {
+            seed = (seed * 1103515245 + 12345) & 2147483647
+            u = u + kick * ((seed as f64) / 2147483648.0 - 0.5)
+            e = u * u + bend * fabs(x)
+        }
         for j in 0 to parts {
             let right: bool = x > 0.0 or (x == 0.0 and u > 0.0)
             let mut t: f64 = if right { hr } else { hl }
@@ -165,4 +183,5 @@ export function particle_run(p: ptr<Particle>, k: f64, lean: f64, lean_step: f64
     p.x = x
     p.u = u
     p.e = e
+    p.seed = seed
 }

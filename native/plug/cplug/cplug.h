@@ -72,6 +72,8 @@ enum
     CPLUG_EVENT_NOTE_TUNING, // a sounding note's tuning changes
     CPLUG_EVENT_UMP,
     CPLUG_EVENT_SYSEX,
+    // Mural: something about a note while it sounds
+    CPLUG_EVENT_NOTE_EXPRESSION,
 };
 
 typedef union CplugEvent
@@ -121,6 +123,19 @@ typedef union CplugEvent
         float    velocity; // 0 to 1
         double   tuningCents;
     } note;
+
+    // Mural: what is one of CLAP's seven expressions in CLAP's units, or 7 for a choke. An id, a channel
+    // or a key of -1 stands for any
+    struct
+    {
+        uint32_t type;
+        uint32_t frame;
+        int32_t  noteId;
+        int16_t  channel;
+        int16_t  key;
+        int32_t  what;
+        double   value;
+    } expression;
 
     // W1: a Universal MIDI Packet of up to four words; the size follows from the first word's type
     struct

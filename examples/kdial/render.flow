@@ -1,0 +1,397 @@
+# Makes the sound of a Well. Where a particle is and how fast it goes are two sounds of one pitch, a
+# quarter of a cycle apart. Each ear hears the particle along its own direction in the picture of the two.
+
+import mural.notes { note_bend, zone_bend, note_press, zone_press, note_slide, zone_slide, note_gain, zone_gain, note_pan }
+import .particle { Particle, particle_run, pace, reach, weigh }
+import .well { Well, Voice, VOICES, quiet, home, well_follow, FEEL_VOLUME, FEEL_PAN, FEEL_TUNING, FEEL_VIBRATO, FEEL_EXPRESSION, FEEL_BRIGHTNESS, FEEL_PRESSURE }
+import .route { ROUTES, SOURCES, TARGETS, FROM_VELOCITY, FROM_PRESS, FROM_SLIDE, FROM_WHEEL, FROM_SWAY, FROM_ENVELOPE, FROM_KEY, FROM_CHANCE, FROM_LIFT, INTO_K, INTO_PITCH, INTO_LEVEL, INTO_LEAN, INTO_LISTEN, INTO_WIDTH, INTO_BOW, INTO_HEAT, INTO_CUTOFF, INTO_RESONANCE, INTO_RELEASE, INTO_PAN }
+import .room { room_run }
+
+extern {
+    function pow(x: f64, y: f64) -> f64
+    function exp(x: f64) -> f64
+    function sqrt(x: f64) -> f64
+    function fabs(x: f64) -> f64
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function tan(x: f64) -> f64
+    function tanh(x: f64) -> f64
+}
+
+const QUARTER: f64 = 1.5707963267948966
+
+function between(x: f64, least: f64, most: f64) -> f64 {
+    return if x < least { least } else { if x > most { most } else { x } }
+}
+
+# ---- the waves ------------------------------------------------------------------------------------
+
+export const SHAPES: i32 = 5
+
+# Moves the sway and the vibrato on, and says what k is now.
+function waves(w: ptr<Well>, time: f64) -> void {
+    let was: f64 = w.sway_at
+    if w.sway_beats > 0.0 {
+        if w.plays {
+            let turns: f64 = w.beats / w.sway_beats
+            w.sway_at = turns - ((turns as i64) as f64)
+            if w.sway_at < 0.0 {
+                w.sway_at = w.sway_at + 1.0
+            }
+        } else {
+            w.sway_at = w.sway_at + w.bpm / 60.0 / w.sway_beats * time
+        }
+    } else {
+        w.sway_at = w.sway_at + w.sway_hz * time
+    }
+    if w.plays {
+        w.beats = w.beats + w.bpm / 60.0 * time
+    }
+    if w.sway_at >= 1.0 {
+        w.sway_at = w.sway_at - 1.0
+    }
+    let p: f64 = w.sway_at
+    if w.sway_shape == 0 {
+        w.sway_now = sin(4.0 * QUARTER * p)
+    } else {
+        let mut goal: f64 = 0.0
+        if w.sway_shape == 1 {
+            goal = if p < 0.25 { 4.0 * p } else { if p < 0.75 { 2.0 - 4.0 * p } else { 4.0 * p - 4.0 } }
+        } elif w.sway_shape == 2 {
+            goal = 1.0 - 2.0 * p
+        } elif w.sway_shape == 3 {
+            goal = if p < 0.5 { 1.0 } else { -1.0 }
+        } else {
+            if p < was {
+                w.chance = (w.chance * 1103515245 + 12345) & 2147483647
+                w.sway_step = (w.chance as f64) / 1073741824.0 - 1.0
+            }
+            goal = w.sway_step
+        }
+        # The corners are rounded over a few milliseconds.
+        w.sway_now = w.sway_now + (goal - w.sway_now) * (1.0 - exp(-time / 0.003))
+    }
+    w.vibrato_at = w.vibrato_at + w.vibrato_hz * time
+    if w.vibrato_at >= 1.0 {
+        w.vibrato_at = w.vibrato_at - 1.0
+    }
+    let sway: f64 = w.sway + w.m.wheel
+    w.k_now = between(if sway > 0.0 { w.k * pow(2.0, sway * w.sway_now) } else { w.k }, 1.0, 8.0)
+}
+
+# ---- what a voice is told -------------------------------------------------------------------------
+
+# Follows the player with a voice, and works out what the routes make of it. `d` gets one number for
+# each target.
+function feel(w: ptr<Well>, v: ptr<Voice>, time: f64, d: ptr<f64>) -> void {
+    let ch: i32 = v.channel
+    let bend: f64 = if v.loose { v.last_bend } else { note_bend(w.m, ch, v.note) }
+    let mut press: f64 = if v.loose { v.last_press } else { note_press(w.m, ch, v.note) }
+    let mut slide: f64 = if v.loose { v.last_slide } else { note_slide(w.m, ch, v.note) }
+    let mut loud: f64 = if v.loose { v.last_gain } else { note_gain(w.m, ch, v.note) }
+    let mut aside: f64 = if v.loose { v.last_pan } else { note_pan(w.m, ch, v.note) }
+    let zone: f64 = zone_press(w.m, ch)
+    if zone > press {
+        press = zone
+    }
+    if v.told[FEEL_PRESSURE] > press {
+        press = v.told[FEEL_PRESSURE]
+    }
+    slide = between(slide + zone_slide(w.m, ch) + v.told[FEEL_BRIGHTNESS], -1.0, 1.0)
+    loud = loud * zone_gain(w.m, ch) * v.told[FEEL_VOLUME] * v.told[FEEL_EXPRESSION]
+    aside = aside + v.told[FEEL_PAN]
+    if v.press < 0.0 {
+        v.bend = bend
+        v.press = press
+        v.slide = slide
+        v.loud = loud
+        v.aside = aside
+    }
+    let by: f64 = 1.0 - exp(-time / 0.008)
+    v.bend = v.bend + (bend - v.bend) * (1.0 - exp(-time / 0.003))
+    v.press = v.press + (press - v.press) * by
+    v.slide = v.slide + (slide - v.slide) * by
+    v.loud = v.loud + (loud - v.loud) * by
+    v.aside = v.aside + (aside - v.aside) * by
+    if v.rises {
+        v.env = v.env + time / w.rise
+        if v.env >= 1.0 {
+            v.env = 1.0
+            v.rises = false
+        }
+    }
+    for i in 0 to TARGETS {
+        d[i] = 0.0
+    }
+    for i in 0 to ROUTES {
+        let from: i32 = w.routes[i].source
+        if from > 0 and w.routes[i].amount != 0.0 {
+            let mut x: f64 = 0.0
+            if from == FROM_VELOCITY {
+                x = v.vel
+            } elif from == FROM_PRESS {
+                x = v.press
+            } elif from == FROM_SLIDE {
+                x = v.slide
+            } elif from == FROM_WHEEL {
+                x = w.m.wheel
+            } elif from == FROM_SWAY {
+                x = w.sway_now
+            } elif from == FROM_ENVELOPE {
+                x = v.env
+            } elif from == FROM_KEY {
+                x = between((v.at - 60.0) / 48.0, -1.0, 1.0)
+            } elif from == FROM_CHANCE {
+                x = v.luck
+            } elif from == FROM_LIFT {
+                x = v.lift
+            }
+            d[w.routes[i].target] = d[w.routes[i].target] + x * w.routes[i].amount
+        }
+    }
+    if not v.rises {
+        v.env = v.env * exp(-4.0 * time / w.fall)
+    }
+}
+
+# The pitch the well of a voice is tuned to, before the particle's own pace.
+function tuned(w: ptr<Well>, v: ptr<Voice>, k: f64, up: f64) -> f64 {
+    let vib: f64 = (w.vibrato + v.told[FEEL_VIBRATO] * 0.5) * sin(4.0 * QUARTER * w.vibrato_at)
+    let at: f64 = v.at + v.offset + v.told[FEEL_TUNING] + v.bend + zone_bend(w.m, v.channel) + up + vib
+    let note: f64 = 440.0 * pow(2.0, (at - 69.0) / 12.0)
+    let s: f64 = v.struck * v.struck
+    let e: f64 = if v.a.e > 0.000001 { v.a.e } else { 0.000001 }
+    return note * pow(pace(k, s), -w.tune) * pow(e / s, (0.5 - 1.0 / k) * (w.drift - 1.0))
+}
+
+# Keeps a particle at the speed the bow gives it. A bow only adds.
+function bow(p: ptr<Particle>, hard: f64) -> void {
+    let now: f64 = sqrt(p.e)
+    if now < hard and p.aim < hard {
+        p.aim = hard
+        p.push = (if hard - now > 0.01 { hard - now } else { 0.01 }) / 0.04
+    }
+}
+
+# ---- a voice --------------------------------------------------------------------------------------
+
+# A low pass with two poles for each ear, from the state variable filter.
+function filter(v: ptr<Voice>, left: ptr<f64>, right: ptr<f64>, frames: i32, cut: f64, peak: f64, rate: f64) -> void {
+    let hz: f64 = 20.0 * pow(2.0, 10.0 * cut)
+    let g: f64 = tan(2.0 * QUARTER * (if hz < 0.45 * rate { hz } else { 0.45 * rate }) / rate)
+    let q: f64 = 1.41421356 - 1.3 * peak
+    let a1: f64 = 1.0 / (1.0 + g * (g + q))
+    let a2: f64 = g * a1
+    let a3: f64 = g * a2
+    for ear in 0 to 2 {
+        let b: ptr<f64> = if ear == 0 { left } else { right }
+        let mut s1: f64 = v.filter[ear * 2]
+        let mut s2: f64 = v.filter[ear * 2 + 1]
+        for i in 0 to frames {
+            let x: f64 = b[i] - s2
+            let band: f64 = a1 * s1 + a2 * x
+            let low: f64 = s2 + a2 * s1 + a3 * x
+            s1 = 2.0 * band - s1
+            s2 = 2.0 * low - s2
+            b[i] = low
+        }
+        v.filter[ear * 2] = if fabs(s1) < 0.000000001 { 0.0 } else { s1 }
+        v.filter[ear * 2 + 1] = if fabs(s2) < 0.000000001 { 0.0 } else { s2 }
+    }
+}
+
+# Adds a voice to the two ears. `d` holds the directions at the start and what they move by.
+function voice_add(w: ptr<Well>, v: ptr<Voice>, place: f64, dirs: ptr<f64>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
+    let time: f64 = (frames as f64) / w.rate
+    let one: f64 = 1.0 / (frames as f64)
+    let mut r: array<f64, 12> = [0.0; 12]
+    feel(w, v, time, &r[0])
+    let k: f64 = if r[INTO_K] == 0.0 { w.k_now } else { between(w.k_now * pow(2.0, 3.0 * r[INTO_K]), 1.0, 8.0) }
+    v.k = k
+    let goal: f64 = home(w, v)
+    v.at = if w.mono and w.glide > 0.0 { v.at + (goal - v.at) * (1.0 - exp(-4.0 * time / w.glide)) } else { goal }
+    let _e: f64 = weigh(&v.a, k)
+    # Heat goes when the key does, or a note would never end.
+    let warm: f64 = if v.held { between(w.heat + r[INTO_HEAT], 0.0, 1.0) } else { 0.0 }
+    v.warm = if warm == v.warm { warm } else { v.warm + (warm - v.warm) * (1.0 - exp(-time / 0.02)) }
+    if v.warm < 0.0001 and warm == 0.0 {
+        v.warm = 0.0
+    }
+    v.a.warm = v.warm
+    v.twin.warm = v.warm
+    if v.held and r[INTO_BOW] > 0.0 {
+        bow(&v.a, between(r[INTO_BOW], 0.0, 1.0))
+        bow(&v.twin, between(r[INTO_BOW], 0.0, 1.0))
+    }
+    let base: f64 = tuned(w, v, k, 12.0 * r[INTO_PITCH])
+    v.hz = base * pace(k, v.a.e)
+    let mut want: f64 = (0.3 - v.hz / w.rate) * 10.0
+    if want > 1.0 {
+        want = 1.0
+    }
+    if v.a.aim < 0.0 and ((reach(k, v.a.e) < 0.0001 and not (v.held and v.warm > 0.0)) or (v.hz < 10.0 and not v.held)) {
+        want = 0.0
+    }
+    if want < 0.0 {
+        want = 0.0
+    }
+    if want == 0.0 and v.fade < 0.0001 {
+        if v.held and (r[INTO_BOW] > 0.0 or v.hz >= 10.0) and v.a.e > 0.0 {
+            # Too high to hear for now, or waiting for the bow.
+            return
+        }
+        quiet(v)
+        return
+    }
+    # The lean of this voice: the dial's, on its way, and what its routes add.
+    let more: f64 = v.lean + (0.8 * r[INTO_LEAN] - v.lean) * (1.0 - exp(-60.0 * time))
+    let lean: f64 = between(w.lean_was + v.lean, -0.8, 0.8)
+    let lean_step: f64 = (between(w.lean_now + more, -0.8, 0.8) - lean) * one
+    v.lean = more
+    let friction: f64 = if v.held { w.held } else { w.release * pow(2.0, -3.0 * r[INTO_RELEASE]) }
+    let x: ptr<f64> = &w.room[128]
+    let u: ptr<f64> = &w.room[192]
+    let near: f64 = 1.0 - exp(-200.0 / w.rate)
+    # The twin comes in over the first tenth of its dial, one to each ear.
+    let two: bool = w.twin > 0.0 or w.twin_was > 0.0
+    let apart: f64 = w.twin / 1200.0 * 0.5
+    let mut g: f64 = if w.twin_was < 3.0 { w.twin_was / 3.0 } else { 1.0 }
+    let g_step: f64 = ((if w.twin < 3.0 { w.twin / 3.0 } else { 1.0 }) - g) * one
+    particle_run(&v.a, k, lean, lean_step, if two { base * pow(2.0, -apart) } else { base }, friction, w.rate, x, u, frames)
+    let x2: ptr<f64> = &w.room[256]
+    let u2: ptr<f64> = &w.room[320]
+    if two {
+        let _f: f64 = weigh(&v.twin, k)
+        particle_run(&v.twin, k, lean, lean_step, base * pow(2.0, apart), friction, w.rate, x2, u2, frames)
+    } else {
+        let seed: i64 = v.twin.seed
+        v.twin = v.a
+        v.twin.seed = seed
+    }
+    # The ears of this voice, when a route turns them.
+    let mut d: array<f64, 8> = [0.0; 8]
+    for i in 0 to 8 {
+        d[i] = dirs[i]
+    }
+    let turned: bool = r[INTO_LISTEN] != 0.0 or r[INTO_WIDTH] != 0.0
+    if turned or v.own_ears {
+        let tone: f64 = between(w.tone + r[INTO_LISTEN], 0.0, 1.0)
+        let width: f64 = between(w.width + r[INTO_WIDTH], 0.0, 1.0)
+        let a: f64 = (tone - 0.5 * width) * QUARTER
+        let b: f64 = (tone + 0.5 * width) * QUARTER
+        let ends: array<f64, 4> = [cos(a), sin(a), cos(b), sin(b)]
+        for i in 0 to 4 {
+            d[i] = if v.own_ears { v.ears[i] } else { dirs[i] }
+            d[4 + i] = (ends[i] - d[i]) * one
+            v.ears[i] = ends[i]
+        }
+        v.own_ears = turned
+    }
+    # Its gain in each ear.
+    let gain: f64 = v.loud * between(1.0 + r[INTO_LEVEL], 0.0, 2.0)
+    let pan: f64 = between(w.spread * place + v.aside + r[INTO_PAN], -1.0, 1.0)
+    let to_l: f64 = gain * (if pan > 0.0 { 1.0 - pan } else { 1.0 })
+    let to_r: f64 = gain * (if pan < 0.0 { 1.0 + pan } else { 1.0 })
+    if v.gain_l < 0.0 {
+        v.gain_l = to_l
+        v.gain_r = to_r
+    }
+    let step_l: f64 = (to_l - v.gain_l) * one
+    let step_r: f64 = (to_r - v.gain_r) * one
+    let hear_l: ptr<f64> = &w.room[0]
+    let hear_r: ptr<f64> = &w.room[64]
+    for i in 0 to frames {
+        let t: f64 = i as f64
+        let lx: f64 = d[0] + d[4] * t
+        let lu: f64 = d[1] + d[5] * t
+        let rx: f64 = d[2] + d[6] * t
+        let ru: f64 = d[3] + d[7] * t
+        v.fade = v.fade + (want - v.fade) * near
+        let mut l: f64 = x[i] * lx + u[i] * lu
+        let mut q: f64 = x[i] * rx + u[i] * ru
+        if two {
+            let l2: f64 = x2[i] * lx + u2[i] * lu
+            let r2: f64 = x2[i] * rx + u2[i] * ru
+            l = l * (1.0 - 0.15 * g) + l2 * 0.4 * g
+            q = q * (1.0 - 0.6 * g) + r2 * 0.85 * g
+            g = g + g_step
+        }
+        hear_l[i] = l * v.fade * (v.gain_l + step_l * t)
+        hear_r[i] = q * v.fade * (v.gain_r + step_r * t)
+    }
+    v.gain_l = to_l
+    v.gain_r = to_r
+    # The filter, but for one that is all the way open.
+    let cut: f64 = between(w.cut + r[INTO_CUTOFF], 0.0, 1.0)
+    if v.cut < 0.0 {
+        v.cut = cut
+    }
+    if cut < 0.999 or v.cut < 0.999 {
+        if v.cut >= 0.999 {
+            v.filter = [0.0, hear_l[0], 0.0, hear_r[0]]
+        }
+        v.cut = v.cut + (cut - v.cut) * (1.0 - exp(-time / 0.005))
+        filter(v, hear_l, hear_r, frames, v.cut, between(w.peak + r[INTO_RESONANCE], 0.0, 1.0), w.rate)
+    } else {
+        v.cut = 1.0
+    }
+    for i in 0 to frames {
+        left[i] = left[i] + hear_l[i]
+        right[i] = right[i] + hear_r[i]
+    }
+}
+
+# ---- all of it ------------------------------------------------------------------------------------
+
+# Makes up to 64 samples for each ear.
+export function well_render(w: ptr<Well>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
+    well_follow(w)
+    let one: f64 = 1.0 / (frames as f64)
+    waves(w, (frames as f64) / w.rate)
+    # The directions of the ears, the gains, and their way there from the last block.
+    let mut a: f64 = (w.tone - 0.5 * w.width) * QUARTER
+    let mut b: f64 = (w.tone + 0.5 * w.width) * QUARTER
+    let mut to_now: array<f64, 6> = [cos(a), sin(a), cos(b), sin(b), w.drive, w.level]
+    if w.fresh {
+        w.fresh = false
+        w.now = to_now
+        w.twin_was = w.twin
+        w.lean_was = w.lean
+    }
+    w.lean_now = w.lean_was + (w.lean - w.lean_was) * (1.0 - exp(-60.0 * (frames as f64) / w.rate))
+    let mut d: array<f64, 8> = [0.0; 8]
+    for i in 0 to 4 {
+        d[i] = w.now[i]
+        d[4 + i] = (to_now[i] - w.now[i]) * one
+    }
+    for i in 0 to frames {
+        left[i] = 0.0
+        right[i] = 0.0
+    }
+    let mut any: bool = false
+    for i in 0 to VOICES {
+        if w.v[i].on {
+            any = true
+            # Neighbours stand on either side.
+            voice_add(w, &w.v[i], (((i * 7 + 3) % 16) as f64) / 7.5 - 1.0, &d[0], left, right, frames)
+        }
+    }
+    let settle: f64 = 1.0 - exp(-31.0 / w.rate)
+    for i in 0 to frames {
+        let f: f64 = ((i + 1) as f64) * one
+        let drive: f64 = w.now[4] + (w.drive - w.now[4]) * f
+        let level: f64 = w.now[5] + (w.level - w.now[5]) * f
+        w.mean[0] = w.mean[0] + (left[i] - w.mean[0]) * settle
+        w.mean[1] = w.mean[1] + (right[i] - w.mean[1]) * settle
+        left[i] = tanh((left[i] - w.mean[0]) * drive) * level
+        right[i] = tanh((right[i] - w.mean[1]) * drive) * level
+    }
+    if not any and fabs(w.mean[0]) < 0.000001 and fabs(w.mean[1]) < 0.000001 {
+        w.mean[0] = 0.0
+        w.mean[1] = 0.0
+    }
+    room_run(w.after, left, right, frames)
+    w.now = to_now
+    w.twin_was = w.twin
+    w.lean_was = w.lean_now
+}

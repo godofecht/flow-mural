@@ -1,0 +1,46 @@
+# What a player or a wave does to a voice: four routes, each from a source to a target by an amount.
+
+export const ROUTES: i32 = 4
+
+export const FROM_NONE: i32 = 0
+export const FROM_VELOCITY: i32 = 1
+export const FROM_PRESS: i32 = 2
+export const FROM_SLIDE: i32 = 3
+export const FROM_WHEEL: i32 = 4
+export const FROM_SWAY: i32 = 5
+export const FROM_ENVELOPE: i32 = 6
+export const FROM_KEY: i32 = 7
+export const FROM_CHANCE: i32 = 8
+export const FROM_LIFT: i32 = 9
+export const SOURCES: i32 = 10
+
+export const INTO_K: i32 = 0
+export const INTO_PITCH: i32 = 1
+export const INTO_LEVEL: i32 = 2
+export const INTO_LEAN: i32 = 3
+export const INTO_LISTEN: i32 = 4
+export const INTO_WIDTH: i32 = 5
+export const INTO_BOW: i32 = 6
+export const INTO_HEAT: i32 = 7
+export const INTO_CUTOFF: i32 = 8
+export const INTO_RESONANCE: i32 = 9
+export const INTO_RELEASE: i32 = 10
+export const INTO_PAN: i32 = 11
+export const TARGETS: i32 = 12
+
+export function source_name(i: i32) -> string {
+    let names: array<string, 10> = ["None", "Velocity", "Press", "Slide", "Wheel", "Sway", "Envelope", "Key", "Chance", "Lift"]
+    return names[i]
+}
+
+export function target_name(i: i32) -> string {
+    let names: array<string, 12> = ["k", "Pitch", "Level", "Lean", "Listen", "Width", "Bow", "Heat", "Cutoff", "Resonance", "Release", "Pan"]
+    return names[i]
+}
+
+export struct Route {
+    source: i32,
+    target: i32,
+    # From -1 to 1. All the way is three octaves of k, twelve semitones, or the whole of a dial.
+    amount: f64
+}

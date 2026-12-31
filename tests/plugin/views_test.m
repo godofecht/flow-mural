@@ -4,11 +4,9 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <AudioUnit/AUCocoaUIView.h>
 #import <Cocoa/Cocoa.h>
-#include "vst3_c_api.h"
+#include "formats.h"
 
-static int failed;
 static int view_w, view_h;
-#define CHECK(what) do { if (!(what)) { failed++; printf("FAILED line %d: %s\n", __LINE__, #what); } } while (0)
 
 static NSWindow* window(double w, double h) {
     NSWindow* win = [[NSWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, w, h) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
@@ -38,12 +36,6 @@ static void look(CFBundleRef lib, NSView* parent, const char* what) {
     printf("%s editor: %d frames, %d x %d, %d colors\n", what, frames(parent), w, h, n);
     CHECK(frames(parent) >= 20 && n > 20);
 }
-static CFBundleRef open_bundle(const char* path) {
-    CFBundleRef b = CFBundleCreate(NULL, (__bridge CFURLRef)[NSURL fileURLWithPath:@(path)]);
-    CHECK(b && CFBundleLoadExecutable(b));
-    return b;
-}
-
 /* The first sample that is not silent. */
 static int first_sound(const float* a, int n) { int i = 0; while (i < n && a[i] == 0) i++; return i; }
 
@@ -84,15 +76,7 @@ static void vst3_note(Steinberg_Vst_IComponent* c) {
 
 static void vst3(const char* path) {
     CFBundleRef lib = open_bundle(path);
-    bool (*entry)(CFBundleRef) = CFBundleGetFunctionPointerForName(lib, CFSTR("bundleEntry"));
-    Steinberg_IPluginFactory* (*get)(void) = CFBundleGetFunctionPointerForName(lib, CFSTR("GetPluginFactory"));
-    CHECK(entry(lib));
-    Steinberg_IPluginFactory* f = get();
-    struct Steinberg_PClassInfo info;
-    CHECK(f->lpVtbl->getClassInfo(f, 0, &info) == Steinberg_kResultOk);
-    Steinberg_Vst_IComponent* c = NULL;
-    CHECK(f->lpVtbl->createInstance(f, info.cid, Steinberg_Vst_IComponent_iid, (void**)&c) == Steinberg_kResultOk);
-    CHECK(c->lpVtbl->initialize(c, NULL) == Steinberg_kResultOk);
+    Steinberg_Vst_IComponent* c = vst3_component(lib);
     Steinberg_Vst_IEditController* e = NULL;
     CHECK(c->lpVtbl->queryInterface(c, Steinberg_Vst_IEditController_iid, (void**)&e) == Steinberg_kResultOk);
     CHECK(e->lpVtbl->getParameterCount(e) > 1);
@@ -117,11 +101,7 @@ static void vst3(const char* path) {
 
 static void audio_unit(const char* path) {
     CFBundleRef lib = open_bundle(path);
-    AudioComponentFactoryFunction make = CFBundleGetFunctionPointerForName(lib, CFSTR("GetPluginFactory"));
-    AudioComponentDescription what = { 'aumu', 'Test', 'Murl', 0, 0 };
-    AudioComponent comp = AudioComponentRegister(&what, CFSTR("Mural: Outline test"), 1, make);
-    AudioUnit unit = NULL;
-    CHECK(comp && AudioComponentInstanceNew(comp, &unit) == noErr);
+    AudioUnit unit = au_component(lib);
     CHECK(AudioUnitInitialize(unit) == noErr);
     Float64 tail = 0; UInt32 size = sizeof tail;
     CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0, &tail, &size) == noErr);

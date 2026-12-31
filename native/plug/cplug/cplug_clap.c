@@ -141,7 +141,10 @@ CLAPExtNotePorts_get(const clap_plugin_t* plugin, uint32_t index, bool is_input,
     // W1: CLAP notes carry a tuning expression, MIDI 2.0 carries pitch per note, and plain MIDI and
     // MPE are there for hosts that route nothing else
     info->supported_dialects =
-        CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE | CLAP_NOTE_DIALECT_MIDI2;
+        CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI2;
+#if CPLUG_WANT_NOTE_EXPRESSION
+    info->supported_dialects |= CLAP_NOTE_DIALECT_MIDI_MPE;
+#endif
     info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
     return true;
 }
@@ -663,7 +666,7 @@ bool ClapProcessContext_dequeueEvent(struct CplugProcessContext* ctx, CplugEvent
     }
 
     const clap_event_header_t* hdr = process->in_events->get(process->in_events, translator->eventIdx);
-    if (hdr->time != frameIdx)
+    if (hdr->time > frameIdx) // Mural: an event out of order is late, and comes now
     {
         event->processAudio.type     = CPLUG_EVENT_PROCESS_AUDIO;
         event->processAudio.endFrame = hdr->time;
@@ -683,12 +686,12 @@ bool ClapProcessContext_dequeueEvent(struct CplugProcessContext* ctx, CplugEvent
     switch (hdr->type)
     {
     // W1: CLAP notes and their tuning, and MIDI 2.0
+    // Mural: an id, a channel or a key of -1 is passed on, and stands for any
     case CLAP_EVENT_NOTE_ON:
     case CLAP_EVENT_NOTE_OFF:
-    case CLAP_EVENT_NOTE_CHOKE:
     {
         const clap_event_note_t* ev = (const clap_event_note_t*)hdr;
-        if (ev->key < 0 || ev->channel < 0) // a wildcard ends nothing a key can name
+        if (hdr->type == CLAP_EVENT_NOTE_ON && (ev->key < 0 || ev->channel < 0))
             break;
         event->note.type        = hdr->type == CLAP_EVENT_NOTE_ON ? CPLUG_EVENT_NOTE_ON : CPLUG_EVENT_NOTE_OFF;
         event->note.frame       = hdr->time;
@@ -700,19 +703,30 @@ bool ClapProcessContext_dequeueEvent(struct CplugProcessContext* ctx, CplugEvent
         event->note.tuningCents = 0.0;
         break;
     }
+    case CLAP_EVENT_NOTE_CHOKE:
+    {
+        const clap_event_note_t* ev = (const clap_event_note_t*)hdr;
+        event->expression.type      = CPLUG_EVENT_NOTE_EXPRESSION;
+        event->expression.frame     = hdr->time;
+        event->expression.noteId    = ev->note_id;
+        event->expression.channel   = ev->channel;
+        event->expression.key       = ev->key;
+        event->expression.what      = 7;
+        event->expression.value     = 0.0;
+        break;
+    }
     case CLAP_EVENT_NOTE_EXPRESSION:
     {
         const clap_event_note_expression_t* ev = (const clap_event_note_expression_t*)hdr;
-        if (ev->expression_id != CLAP_NOTE_EXPRESSION_TUNING || ev->key < 0 || ev->channel < 0)
+        if (ev->expression_id < 0 || ev->expression_id > CLAP_NOTE_EXPRESSION_PRESSURE)
             break;
-        event->note.type        = CPLUG_EVENT_NOTE_TUNING;
-        event->note.frame       = hdr->time;
-        event->note.noteId      = ev->note_id;
-        event->note.port        = ev->port_index;
-        event->note.channel     = ev->channel;
-        event->note.key         = ev->key;
-        event->note.velocity    = 0.0f;
-        event->note.tuningCents = ev->value * 100.0;
+        event->expression.type    = CPLUG_EVENT_NOTE_EXPRESSION;
+        event->expression.frame   = hdr->time;
+        event->expression.noteId  = ev->note_id;
+        event->expression.channel = ev->channel;
+        event->expression.key     = ev->key;
+        event->expression.what    = ev->expression_id;
+        event->expression.value   = ev->value;
         break;
     }
     case CLAP_EVENT_MIDI2:

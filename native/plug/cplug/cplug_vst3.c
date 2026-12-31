@@ -9,6 +9,7 @@
  * Originally authored by Filipe Coelho as a part of DPF https://github.com/DISTRHO/DPF
  * A special thanks goes to him for allowing the use of his code here.
  * Edited and ported to CPLUG by Tré Dudman */
+#include <stdlib.h>
 #include <cplug.h>
 #include <math.h>
 #include <stddef.h>
@@ -33,6 +34,9 @@ extern "C" {
 #endif
 
 static const uint32_t cplug_midiControllerOffset = 0xffffffff - (16 * Steinberg_Vst_ControllerNumbers_kCountCtrlNumber);
+
+// Mural: VST3 has no expression for pressure, so it is one of this plugin's own
+#define CPLUG_VST3_PRESSURE ((Steinberg_Vst_NoteExpressionTypeID)Steinberg_Vst_NoteExpressionTypeIDs_kCustomStart)
 
 #define CALL_SMTG_INLINE_UID(args) SMTG_INLINE_UID args
 static const Steinberg_TUID cplug_tuid_component  = CALL_SMTG_INLINE_UID((CPLUG_VST3_TUID_COMPONENT));
@@ -402,8 +406,14 @@ typedef struct VST3Plugin
     // Not all hosts (Ableton) pass MIDI controller events through the process callback. In Steinberg logic, MIDI
     // controller messages are parameters, and hosts will call 'setParamNormalized' to send these messages
     // NOTE: We only assume that hosts aren't doubly stupid and only send these messages on the audio thread.
-    size_t   midiContollerQueueSize;
-    uint32_t midiContollerQueue[CPLUG_EVENT_QUEUE_SIZE];
+    size_t midiContollerQueueSize;
+    struct
+    {
+        uint32_t id;
+        double   value;
+    } midiContollerQueue[CPLUG_EVENT_QUEUE_SIZE];
+    // Mural: set when the host sends controllers with the sound. What it then repeats here is stale
+    bool controllersWithSound;
     // W1: SysEx sent this block, which must outlive the call that adds it
     uint8_t  sysexStore[32][24];
     uint32_t sysexNext;
@@ -785,9 +795,129 @@ Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3MidiMapping_getMidiControllerAssign
     CPLUG_LOG_ASSERT_RETURN(
         midiControllerNumber < Steinberg_Vst_ControllerNumbers_kCountCtrlNumber,
         Steinberg_kResultFalse);
-    *id = cplug_midiControllerOffset + channel * 16 + midiControllerNumber;
+    CPLUG_LOG_ASSERT_RETURN(channel >= 0 && channel < 16 && midiControllerNumber >= 0, Steinberg_kResultFalse);
+    // Mural: 16 here made the channels share ids
+    *id = cplug_midiControllerOffset + channel * Steinberg_Vst_ControllerNumbers_kCountCtrlNumber + midiControllerNumber;
     return Steinberg_kResultTrue;
 }
+
+#if CPLUG_WANT_NOTE_EXPRESSION
+/*----------------------------------------------------------------------------------------------------------------------
+Mural: what can be said about a note while it sounds, and which way of a finger goes with which. */
+static const struct
+{
+    Steinberg_Vst_NoteExpressionTypeID id;
+    const char*                        name;
+    const char*                        units;
+    double                             start;
+    bool                               bipolar;
+} s_vst3Expressions[] = {
+    {Steinberg_Vst_NoteExpressionTypeIDs_kVolumeTypeID, "Volume", "", 0.25, false},
+    {Steinberg_Vst_NoteExpressionTypeIDs_kPanTypeID, "Pan", "", 0.5, true},
+    {Steinberg_Vst_NoteExpressionTypeIDs_kTuningTypeID, "Tuning", "semitones", 0.5, true},
+    {Steinberg_Vst_NoteExpressionTypeIDs_kVibratoTypeID, "Vibrato", "", 0.0, false},
+    {Steinberg_Vst_NoteExpressionTypeIDs_kExpressionTypeID, "Expression", "", 1.0, false},
+    {Steinberg_Vst_NoteExpressionTypeIDs_kBrightnessTypeID, "Slide", "", 0.5, true},
+    {CPLUG_VST3_PRESSURE, "Pressure", "", 0.0, false},
+};
+
+static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3Expression_queryInterface(void* self, const Steinberg_TUID iid, void** obj);
+static Steinberg_uint32 SMTG_STDMETHODCALLTYPE  VST3Expression_ref(void* self) { return 1; }
+static Steinberg_int32 SMTG_STDMETHODCALLTYPE   VST3Expression_count(void* self, Steinberg_int32 bus, Steinberg_int16 channel)
+{
+    return bus == 0 && channel >= 0 && channel < 16 ? (Steinberg_int32)ARRSIZE(s_vst3Expressions) : 0;
+}
+static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3Expression_info(
+    void*                                        self,
+    Steinberg_int32                              bus,
+    Steinberg_int16                              channel,
+    Steinberg_int32                              index,
+    struct Steinberg_Vst_NoteExpressionTypeInfo* info)
+{
+    if (index < 0 || index >= VST3Expression_count(self, bus, channel) || info == NULL)
+        return Steinberg_kInvalidArgument;
+    memset(info, 0, sizeof(*info));
+    info->typeId = s_vst3Expressions[index].id;
+    _cplug_utf8To16(info->title, s_vst3Expressions[index].name, 128);
+    _cplug_utf8To16(info->shortTitle, s_vst3Expressions[index].name, 128);
+    _cplug_utf8To16(info->units, s_vst3Expressions[index].units, 128);
+    info->unitId                 = -1;
+    info->valueDesc.defaultValue = s_vst3Expressions[index].start;
+    info->valueDesc.minimum      = 0.0;
+    info->valueDesc.maximum      = 1.0;
+    info->associatedParameterId  = Steinberg_Vst_kNoParamId;
+    if (s_vst3Expressions[index].bipolar)
+        info->flags = Steinberg_Vst_NoteExpressionTypeInfo_NoteExpressionTypeFlags_kIsBipolar;
+    return Steinberg_kResultOk;
+}
+static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3Expression_say(
+    void*                              self,
+    Steinberg_int32                    bus,
+    Steinberg_int16                    channel,
+    Steinberg_Vst_NoteExpressionTypeID id,
+    Steinberg_Vst_NoteExpressionValue  v,
+    Steinberg_Vst_String128            out)
+{
+    char words[32];
+    if (id == Steinberg_Vst_NoteExpressionTypeIDs_kTuningTypeID)
+        snprintf(words, sizeof(words), "%.2f", 240.0 * (v - 0.5));
+    else
+        snprintf(words, sizeof(words), "%.1f %%", 100.0 * v);
+    _cplug_utf8To16(out, words, 128);
+    return Steinberg_kResultOk;
+}
+static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3Expression_read(
+    void*                              self,
+    Steinberg_int32                    bus,
+    Steinberg_int16                    channel,
+    Steinberg_Vst_NoteExpressionTypeID id,
+    const Steinberg_Vst_TChar*         in,
+    Steinberg_Vst_NoteExpressionValue* v)
+{
+    char words[32] = {0};
+    for (int i = 0; i < 31 && in[i] != 0; i++)
+        words[i] = in[i] < 128 ? (char)in[i] : ' ';
+    const double x = atof(words);
+    *v = id == Steinberg_Vst_NoteExpressionTypeIDs_kTuningTypeID ? x / 240.0 + 0.5 : x / 100.0;
+    *v = *v < 0.0 ? 0.0 : *v > 1.0 ? 1.0 : *v;
+    return Steinberg_kResultOk;
+}
+static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3Expression_fingers(
+    void*                                   self,
+    Steinberg_int32                         bus,
+    Steinberg_int16                         channel,
+    struct Steinberg_Vst_PhysicalUIMapList* list)
+{
+    if (bus != 0 || list == NULL)
+        return Steinberg_kResultFalse;
+    for (uint32_t i = 0; i < list->count; i++)
+    {
+        const Steinberg_Vst_PhysicalUITypeID way = list->map[i].physicalUITypeID;
+        list->map[i].noteExpressionTypeID =
+            way == Steinberg_Vst_PhysicalUITypeIDs_kPUIXMovement   ? Steinberg_Vst_NoteExpressionTypeIDs_kTuningTypeID
+            : way == Steinberg_Vst_PhysicalUITypeIDs_kPUIYMovement ? Steinberg_Vst_NoteExpressionTypeIDs_kBrightnessTypeID
+            : way == Steinberg_Vst_PhysicalUITypeIDs_kPUIPressure  ? CPLUG_VST3_PRESSURE
+                                                                   : (Steinberg_Vst_NoteExpressionTypeID)Steinberg_Vst_NoteExpressionTypeIDs_kInvalidTypeID;
+    }
+    return Steinberg_kResultOk;
+}
+static Steinberg_Vst_INoteExpressionControllerVtbl s_vst3ExpressionCalls = {
+    VST3Expression_queryInterface, VST3Expression_ref, VST3Expression_ref,
+    VST3Expression_count, VST3Expression_info, VST3Expression_say, VST3Expression_read};
+static Steinberg_Vst_INoteExpressionPhysicalUIMappingVtbl s_vst3FingerCalls = {
+    VST3Expression_queryInterface, VST3Expression_ref, VST3Expression_ref, VST3Expression_fingers};
+static Steinberg_Vst_INoteExpressionController        s_vst3Expression = {&s_vst3ExpressionCalls};
+static Steinberg_Vst_INoteExpressionPhysicalUIMapping s_vst3Fingers    = {&s_vst3FingerCalls};
+
+static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3Expression_queryInterface(void* self, const Steinberg_TUID iid, void** obj)
+{
+    *obj = tuid_match(iid, Steinberg_Vst_INoteExpressionController_iid)          ? (void*)&s_vst3Expression
+         : tuid_match(iid, Steinberg_Vst_INoteExpressionPhysicalUIMapping_iid) ? (void*)&s_vst3Fingers
+         : tuid_match(iid, Steinberg_FUnknown_iid)                             ? self
+                                                                               : NULL;
+    return *obj != NULL ? Steinberg_kResultOk : Steinberg_kNoInterface;
+}
+#endif
 
 /*----------------------------------------------------------------------------------------------------------------------
 Source: "pluginterfaces/vst/ivsteditcontroller.h", line 398 */
@@ -815,6 +945,10 @@ VST3Controller_queryInterface(void* const self, const Steinberg_TUID iid, void**
         *iface = &g_vst3UnitInfo;
         return Steinberg_kResultOk;
     }
+#if CPLUG_WANT_NOTE_EXPRESSION
+    if (VST3Expression_queryInterface(NULL, iid, iface) == Steinberg_kResultOk)
+        return Steinberg_kResultOk;
+#endif
 
     cplug_log("VST3Controller_queryInterface => %p %s %p | WARNING UNSUPPORTED", self, _cplug_tuid2str(iid), iface);
     *iface = NULL;
@@ -1008,34 +1142,10 @@ VST3Controller_setParamNormalized(void* const self, const uint32_t index, const 
 
     if (index >= cplug_midiControllerOffset)
     {
-        uint8_t channel = (index - cplug_midiControllerOffset) / 16;
-        uint8_t control = (index - cplug_midiControllerOffset) % Steinberg_Vst_ControllerNumbers_kCountCtrlNumber;
-
-        if (vst3->midiContollerQueueSize < ARRSIZE(vst3->midiContollerQueue))
+        if (!vst3->controllersWithSound && vst3->midiContollerQueueSize < ARRSIZE(vst3->midiContollerQueue))
         {
-            uint8_t* midi = (uint8_t*)&vst3->midiContollerQueue[vst3->midiContollerQueueSize];
-
-            switch (control)
-            {
-            case Steinberg_Vst_ControllerNumbers_kAfterTouch:
-                midi[0] = 0xd0 | channel;
-                midi[1] = (uint8_t)(normalised * 127.0);
-                break;
-            case Steinberg_Vst_ControllerNumbers_kPitchBend:
-            {
-                uint16_t pb = (uint16_t)(normalised * 16383);
-                midi[0]     = 0xe0 | channel;
-                midi[1]     = pb & 127;
-                midi[2]     = (pb >> 7) & 127;
-                break;
-            }
-            default:
-                midi[0] = 0xb0;
-                midi[1] = control;
-                midi[2] = (uint8_t)(normalised * 127.0);
-                break;
-            }
-
+            vst3->midiContollerQueue[vst3->midiContollerQueueSize].id    = index;
+            vst3->midiContollerQueue[vst3->midiContollerQueueSize].value = normalised;
             vst3->midiContollerQueueSize++;
         }
 
@@ -1484,6 +1594,37 @@ bool VST3ProcessContextTranslator_enqueueEvent(CplugProcessContext* ctx, const C
     return false;
 }
 
+// Mural: a value from 0 to 1 as the 32 bits of MIDI 2.0
+static uint32_t VST3_word(double v) { return v <= 0.0 ? 0u : v >= 1.0 ? 0xffffffffu : (uint32_t)(v * 4294967296.0); }
+
+// Mural: a controller by the id that getMidiControllerAssignment gave it. One that came from 7 or 14 bits
+// goes on as the MIDI 1.0 message it was, so its middle stays the middle. Others keep their resolution
+static void VST3_controllerEvent(CplugEvent* event, uint32_t frame, uint32_t id, double v)
+{
+    const uint32_t rel     = id - cplug_midiControllerOffset;
+    const uint32_t channel = rel / Steinberg_Vst_ControllerNumbers_kCountCtrlNumber;
+    const uint32_t control = rel % Steinberg_Vst_ControllerNumbers_kCountCtrlNumber;
+    const bool     bend    = control == Steinberg_Vst_ControllerNumbers_kPitchBend;
+    const bool     touch   = control == Steinberg_Vst_ControllerNumbers_kAfterTouch;
+    const double   steps   = v * (bend ? 16383.0 : 127.0);
+    const uint32_t whole   = (uint32_t)(steps + 0.5);
+    const double   off     = steps - (double)whole;
+    const uint32_t status  = (bend ? 0xE0u : touch ? 0xD0u : 0xB0u) | channel;
+
+    event->ump.type  = CPLUG_EVENT_UMP;
+    event->ump.frame = frame;
+    memset(event->ump.words, 0, sizeof(event->ump.words));
+    if (off < 0.001 && off > -0.001)
+    {
+        const uint32_t a = bend ? whole & 127 : touch ? whole : control, b = bend ? whole >> 7 : touch ? 0 : whole;
+        event->ump.words[0] = 0x20000000u | status << 16 | a << 8 | b;
+        return;
+    }
+    event->ump.words[0] = 0x40000000u | status << 16 | (bend || touch ? 0 : control) << 8;
+    event->ump.words[1] = VST3_word(v);
+}
+
+
 bool VST3ProcessContextTranslator_dequeueEvent(CplugProcessContext* ctx, CplugEvent* event, uint32_t frameIdx)
 {
     // cplug_log("VST3ProcessContextTranslator_dequeueEvent => %p %p %u", ctx, event, frameIdx);
@@ -1494,11 +1635,64 @@ bool VST3ProcessContextTranslator_dequeueEvent(CplugProcessContext* ctx, CplugEv
 
     if (translator->midiControlQueueIdx < translator->vst3->midiContollerQueueSize)
     {
-        event->type            = CPLUG_EVENT_MIDI;
-        event->midi.frame      = frameIdx;
-        event->midi.bytesAsInt = translator->vst3->midiContollerQueue[translator->midiControlQueueIdx];
+        VST3_controllerEvent(
+            event,
+            frameIdx,
+            translator->vst3->midiContollerQueue[translator->midiControlQueueIdx].id,
+            translator->vst3->midiContollerQueue[translator->midiControlQueueIdx].value);
 
         translator->midiControlQueueIdx++;
+        return true;
+    }
+
+    // Mural: parameters come before the notes of the same sample, as MPE sets a note up before it starts.
+    // Every point of a queue counts, and a host may pass no list at all
+    Steinberg_Vst_IParameterChanges* inParams = translator->data->inputParameterChanges;
+
+    int numParams = inParams != NULL ? inParams->lpVtbl->getParameterCount(inParams) : 0;
+    while (translator->paramIdx < numParams)
+    {
+        Steinberg_Vst_IParamValueQueue* queue = inParams->lpVtbl->getParameterData(inParams, translator->paramIdx);
+        translator->paramIdx++;
+        if (queue == NULL)
+            continue;
+
+        bool                     found     = false;
+        Steinberg_Vst_ParamValue value     = 0;
+        const int                numPoints = queue->lpVtbl->getPointCount(queue);
+        for (int i = 0; i < numPoints; i++)
+        {
+            int                      sampleOffset = 0;
+            Steinberg_Vst_ParamValue v            = 0;
+            queue->lpVtbl->getPoint(queue, i, &sampleOffset, &v);
+            sampleOffset -= sampleOffset & (CPLUG_EVENT_FRAME_QUANTIZE - 1);
+            if (sampleOffset > (int)frameIdx)
+            {
+                if (sampleOffset < translator->nextEventFrame)
+                    translator->nextEventFrame = sampleOffset;
+                break;
+            }
+            if (sampleOffset == (int)frameIdx)
+            {
+                found = true;
+                value = v;
+            }
+        }
+        if (!found)
+            continue;
+
+        Steinberg_Vst_ParamID paramId = queue->lpVtbl->getParameterId(queue);
+        if (paramId >= cplug_midiControllerOffset)
+        {
+            translator->vst3->controllersWithSound = true;
+            VST3_controllerEvent(event, frameIdx, paramId, value);
+        }
+        else
+        {
+            event->parameter.type  = CPLUG_EVENT_PARAM_CHANGE_UPDATE;
+            event->parameter.idx   = paramId;
+            event->parameter.value = cplug_denormaliseParameterValue(translator->vst3->userPlugin, paramId, value);
+        }
         return true;
     }
 
@@ -1513,7 +1707,7 @@ bool VST3ProcessContextTranslator_dequeueEvent(CplugProcessContext* ctx, CplugEv
 
         vst3Midi.sampleOffset -= vst3Midi.sampleOffset & (CPLUG_EVENT_FRAME_QUANTIZE - 1);
 
-        if (vst3Midi.sampleOffset == frameIdx)
+        if (vst3Midi.sampleOffset <= (int)frameIdx) // Mural: an event out of order is late, and comes now
         {
             translator->midiEventIdx++;
 
@@ -1543,17 +1737,41 @@ bool VST3ProcessContextTranslator_dequeueEvent(CplugProcessContext* ctx, CplugEv
                 event->note.tuningCents = 0.0;
                 break;
             case Steinberg_Vst_Event_EventTypes_kPolyPressureEvent:
-                event->midi.status = 0xA0 | vst3Midi.Steinberg_Vst_Event_polyPressure.channel;
-                event->midi.data1  = (uint8_t)vst3Midi.Steinberg_Vst_Event_polyPressure.pitch;
-                event->midi.data2  = (uint8_t)(vst3Midi.Steinberg_Vst_Event_polyPressure.pressure * 127.0f);
+                // Mural: with all of its resolution
+                event->ump.type     = CPLUG_EVENT_UMP;
+                event->ump.frame    = frameIdx;
+                event->ump.words[0] = 0x40A00000u | (uint32_t)(vst3Midi.Steinberg_Vst_Event_polyPressure.channel & 15) << 16 |
+                                      (uint32_t)(vst3Midi.Steinberg_Vst_Event_polyPressure.pitch & 127) << 8;
+                event->ump.words[1] = VST3_word(vst3Midi.Steinberg_Vst_Event_polyPressure.pressure);
                 break;
-            case Steinberg_Vst_Event_EventTypes_kDataEvent: // TODO: support SYSEX
+            // Mural: expressions, in CLAP's units
             case Steinberg_Vst_Event_EventTypes_kNoteExpressionValueEvent:
+            {
+                const Steinberg_Vst_NoteExpressionTypeID id = vst3Midi.Steinberg_Vst_Event_noteExpressionValue.typeId;
+                const double v = vst3Midi.Steinberg_Vst_Event_noteExpressionValue.value;
+                event->processAudio.type     = CPLUG_EVENT_PROCESS_AUDIO;
+                event->processAudio.endFrame = frameIdx;
+                if (id > Steinberg_Vst_NoteExpressionTypeIDs_kBrightnessTypeID && id != CPLUG_VST3_PRESSURE)
+                    break;
+                event->expression.type    = CPLUG_EVENT_NOTE_EXPRESSION;
+                event->expression.frame   = frameIdx;
+                event->expression.noteId  = vst3Midi.Steinberg_Vst_Event_noteExpressionValue.noteId;
+                event->expression.channel = -1;
+                event->expression.key     = -1;
+                event->expression.what    = id == CPLUG_VST3_PRESSURE ? 6 : (int32_t)id;
+                event->expression.value   = id == Steinberg_Vst_NoteExpressionTypeIDs_kVolumeTypeID   ? 4.0 * v
+                                          : id == Steinberg_Vst_NoteExpressionTypeIDs_kTuningTypeID ? 240.0 * (v - 0.5)
+                                                                                                    : v;
+                break;
+            }
+            case Steinberg_Vst_Event_EventTypes_kDataEvent: // TODO: support SYSEX
             case Steinberg_Vst_Event_EventTypes_kNoteExpressionTextEvent:
             case Steinberg_Vst_Event_EventTypes_kChordEvent:
             case Steinberg_Vst_Event_EventTypes_kScaleEvent:
             case Steinberg_Vst_Event_EventTypes_kLegacyMIDICCOutEvent:
                 cplug_log("Unhandled MIDI event: %hu", vst3Midi.type);
+                event->processAudio.type     = CPLUG_EVENT_PROCESS_AUDIO;
+                event->processAudio.endFrame = frameIdx;
                 break;
             }
             return true;
@@ -1561,79 +1779,6 @@ bool VST3ProcessContextTranslator_dequeueEvent(CplugProcessContext* ctx, CplugEv
 
         if (vst3Midi.sampleOffset < translator->nextEventFrame)
             translator->nextEventFrame = vst3Midi.sampleOffset;
-    }
-
-    Steinberg_Vst_IParameterChanges* inParams = translator->data->inputParameterChanges;
-
-    int numParams = inParams != NULL ? inParams->lpVtbl->getParameterCount(inParams) : 0;
-    while (translator->paramIdx < numParams)
-    {
-        Steinberg_Vst_IParamValueQueue* queue = inParams->lpVtbl->getParameterData(inParams, translator->paramIdx);
-        translator->paramIdx++;
-
-        int pointIdx  = 0;
-        int numPoints = queue->lpVtbl->getPointCount(queue);
-
-        int                      sampleOffset = 0;
-        Steinberg_Vst_ParamValue value        = 0;
-        queue->lpVtbl->getPoint(queue, pointIdx, &sampleOffset, &value);
-
-        // Skip to next frame within our quantize region
-        pointIdx++;
-        while (pointIdx < numPoints && sampleOffset < (frameIdx + CPLUG_EVENT_FRAME_QUANTIZE))
-        {
-            queue->lpVtbl->getPoint(queue, pointIdx, &sampleOffset, &value);
-            pointIdx++;
-        }
-        pointIdx--;
-
-        queue->lpVtbl->getPoint(queue, pointIdx, &sampleOffset, &value);
-        sampleOffset -= sampleOffset & (CPLUG_EVENT_FRAME_QUANTIZE - 1);
-
-        Steinberg_Vst_ParamID paramId = queue->lpVtbl->getParameterId(queue);
-        if (sampleOffset == frameIdx)
-        {
-            if (paramId > 0xffffff00) // probably MIDI Controller
-            {
-                event->midi.type  = CPLUG_EVENT_MIDI;
-                event->midi.frame = sampleOffset;
-
-                Steinberg_Vst_ControllerNumbers midiControllerNumber =
-                    (Steinberg_Vst_ControllerNumbers)(0xffffffff - paramId);
-
-                switch (midiControllerNumber)
-                {
-                case Steinberg_Vst_ControllerNumbers_kAfterTouch:
-                    event->midi.status = 0xd0;
-                    event->midi.data1  = (uint8_t)(value * 127.0);
-                    break;
-                case Steinberg_Vst_ControllerNumbers_kPitchBend:
-                {
-                    uint16_t pb        = (uint16_t)(value * 16383);
-                    event->midi.status = 0xe0;
-                    event->midi.data1  = pb & 127;
-                    event->midi.data2  = (pb >> 7) & 127;
-                    break;
-                }
-                default:
-                    event->midi.status = 0xb0;
-                    event->midi.data1  = midiControllerNumber;
-                    event->midi.data2  = (uint8_t)(value * 127.0);
-                    break;
-                }
-            }
-            else
-            {
-                event->parameter.type  = CPLUG_EVENT_PARAM_CHANGE_UPDATE;
-                event->parameter.idx   = paramId;
-                event->parameter.value = cplug_denormaliseParameterValue(translator->vst3->userPlugin, paramId, value);
-            }
-
-            return true;
-        }
-
-        if (sampleOffset < translator->nextEventFrame)
-            translator->nextEventFrame = sampleOffset;
     }
 
     translator->paramIdx = 0;

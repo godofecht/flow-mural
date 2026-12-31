@@ -1,0 +1,191 @@
+# The dials, buttons and cards of the K-Dial, and the pages its dials are on.
+
+import mural.sketch { Sketch, hover, key_down, K_SHIFT }
+import mural.canvas { Canvas, fill, fill_a, no_fill, no_stroke, stroke, stroke_a, stroke_width, line_cap }
+import mural.stroke { CAP_ROUND }
+import mural.shapes { round_rect, circle, arc, line }
+import mural.text { text, text_size, text_align, text_tracking, ALIGN_LEFT, ALIGN_CENTER }
+import mural.widgets { ui_id, ui_press, ui_double, clamp01 }
+import .dials { D_K, D_PLUCK, D_HELD, D_RELEASE, D_DRIVE, D_LEVEL, D_LEAN, D_TONE, D_WIDTH, D_TUNE, D_DRIFT, D_SWAY, D_RATE, D_ATTACK, D_TWIN, D_GLIDE, D_MPE, D_BEND, D_NOTE_BEND, D_VOICES, D_LEGATO, D_SCALE, D_ROOT, D_HEAT, D_SPREAD, D_CUT, D_PEAK, D_RISE, D_FALL, D_SHAPE, D_SYNC, D_VIBRATO, D_VIB_RATE, D_ECHO, D_ECHO_TIME, D_ECHO_SYNC, D_ECHO_BACK, D_SPACE, D_SIZE, D_ROUTE, D_TOUCH, dial_short, dial_least, dial_most, dial_start, dial_steps, dial_say }
+
+extern {
+    function sin(x: f64) -> f64
+    function cos(x: f64) -> f64
+    function fabs(x: f64) -> f64
+}
+
+export const HALF_TURN: f64 = 3.141592653589793
+export const BRIGHT: i32 = 0xe9ebf2
+export const QUIET: i32 = 0x7d8292
+const CARD: i32 = 0x0e0f14
+export const BORDER: i32 = 0x262933
+
+export function card(c: ptr<Canvas>, x: f64, y: f64, w: f64, h: f64) -> void {
+    c.fill(CARD)
+    c.stroke(BORDER)
+    c.stroke_width(1.0)
+    c.round_rect(x, y, w, h, 10.0)
+    c.no_stroke()
+}
+
+export function caption(c: ptr<Canvas>, words: string, x: f64, y: f64) -> void {
+    c.no_stroke()
+    c.fill(QUIET)
+    c.text_size(10.0)
+    c.text_tracking(1.2)
+    c.text(words, x, y)
+    c.text_tracking(0.0)
+}
+
+# Sets a dial, on a whole number if it goes by those.
+function put(v: ptr<f64>, i: i32, x: f64) -> void {
+    let mut y: f64 = x
+    if y < dial_least(i) {
+        y = dial_least(i)
+    }
+    if y > dial_most(i) {
+        y = dial_most(i)
+    }
+    if dial_steps(i) > 0 {
+        y = ((y + 0.5) as i32) as f64
+    }
+    v[i] = y
+}
+
+# A dial with its value under it. Drag up and down, with shift for fine moves, or turn the wheel. A
+# double click brings back the start.
+export function dial(s: ptr<Sketch>, over: ptr<i32>, i: i32, v: ptr<f64>, cx: f64, cy: f64, color: i32) -> void {
+    let c: ptr<Canvas> = &s.c
+    let r: f64 = 23.0
+    let lo: f64 = dial_least(i)
+    let hi: f64 = dial_most(i)
+    let id: i32 = ui_id(77, cx, cy)
+    let inside: bool = s.hover(cx - r, cy - r, r * 2.0, r * 2.0)
+    let state: i32 = ui_press(s, id, inside)
+    if state == 1 or state == 2 or (inside and s.ui_active == 0) {
+        over[0] = i
+    }
+    let mut n: f64 = clamp01((v[i] - lo) / (hi - lo))
+    if state == 1 {
+        if ui_double(s, id) {
+            v[i] = dial_start(i)
+            n = clamp01((v[i] - lo) / (hi - lo))
+            s.ui_active = 0
+        }
+        s.ui_from = s.mouse_y
+        s.ui_value = n
+    } elif state == 2 {
+        # A dial with few steps goes over in a short way.
+        let short: bool = dial_steps(i) > 0 and hi - lo < 9.0
+        let far: f64 = if s.key_down(K_SHIFT) { 900.0 } else { if short { 20.0 * (hi - lo) + 20.0 } else { 180.0 } }
+        n = clamp01(s.ui_value + (s.ui_from - s.mouse_y) / far)
+        put(v, i, lo + (hi - lo) * n)
+    } elif inside and s.ui_active == 0 and s.wheel != 0.0 {
+        if dial_steps(i) > 0 {
+            put(v, i, v[i] + (if s.wheel > 0.0 { 1.0 } else { -1.0 }))
+        } else {
+            n = clamp01(n + s.wheel * 0.01)
+            put(v, i, lo + (hi - lo) * n)
+        }
+    }
+    n = clamp01((v[i] - lo) / (hi - lo))
+    let a0: f64 = 0.75 * HALF_TURN
+    let an: f64 = a0 + 1.5 * HALF_TURN * n
+    c.no_stroke()
+    c.fill(0x16171e)
+    c.circle(cx, cy, r - 5.0)
+    c.no_fill()
+    c.line_cap(CAP_ROUND)
+    c.stroke_width(3.0)
+    c.stroke(0x24262f)
+    c.arc(cx, cy, r, a0, a0 + 1.5 * HALF_TURN)
+    # A dial with a middle fills from there.
+    let zero: f64 = if lo < 0.0 and hi > 0.0 and lo == -hi { a0 + 0.75 * HALF_TURN } else { a0 }
+    let from: f64 = if an < zero { an } else { zero }
+    let upto: f64 = if an < zero { zero } else { an }
+    if upto - from > 0.005 {
+        c.stroke_a(color, 0.22)
+        c.stroke_width(7.0)
+        c.arc(cx, cy, r, from, upto)
+        c.stroke(color)
+        c.stroke_width(3.0)
+        c.arc(cx, cy, r, from, upto)
+    }
+    c.stroke(BRIGHT)
+    c.stroke_width(2.5)
+    c.line(cx + cos(an) * 8.0, cy + sin(an) * 8.0, cx + cos(an) * 15.0, cy + sin(an) * 15.0)
+    c.no_stroke()
+    let mut words: array<u8, 32> = [0; 32]
+    dial_say(i, v[i], &words[0], 32)
+    c.text_align(ALIGN_CENTER)
+    c.fill(BRIGHT)
+    c.text_size(12.0)
+    c.text(&words[0] as string, cx, cy + r + 9.0)
+    c.fill(QUIET)
+    c.text_size(11.0)
+    c.text(dial_short(i), cx, cy + r + 23.0)
+    c.text_align(ALIGN_LEFT)
+}
+
+export function choice(s: ptr<Sketch>, words: string, on: bool, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let c: ptr<Canvas> = &s.c
+    let state: i32 = ui_press(s, ui_id(78, x, y), s.hover(x, y, w, h))
+    c.fill(if on { 0x1d1829 } else { 0x121319 })
+    c.stroke(if on { 0xb48cff } else { BORDER })
+    c.stroke_width(if on { 2.0 } else { 1.0 })
+    c.round_rect(x, y, w, h, 7.0)
+    c.no_stroke()
+    c.fill(if on { BRIGHT } else { QUIET })
+    c.text_size(12.0)
+    c.text_align(ALIGN_CENTER)
+    c.text(words, x + w * 0.5, y + h * 0.5 + 4.0)
+    c.text_align(ALIGN_LEFT)
+    return state == 1
+}
+
+# ---- the pages ------------------------------------------------------------------------------------
+
+export const PAGES: i32 = 4
+
+export function page_name(i: i32) -> string {
+    let names: array<string, 4> = ["Particle", "Sound", "Routes", "Play"]
+    return names[i]
+}
+
+export function row_name(page: i32, row: i32) -> string {
+    let names: array<string, 16> = [
+        "WELL", "PITCH", "TIME", "LEVEL",
+        "TONE", "WAVES", "ECHO", "ROOM",
+        "1", "2", "3", "4",
+        "MPE", "KEYS", "TUNING", "FINGERS"
+    ]
+    return names[page * 4 + row]
+}
+
+export function row_color(row: i32) -> i32 {
+    let colors: array<i32, 4> = [0xffd84d, 0x7be0b0, 0xff6f91, 0x8fc4ff]
+    return colors[row]
+}
+
+# The dial at a place of a page, or -1 for an empty place.
+export function dial_at(page: i32, place: i32) -> i32 {
+    let places: array<i32, 64> = [
+        D_K, D_LEAN, D_TONE, D_WIDTH,
+        D_TUNE, D_DRIFT, D_SWAY, D_RATE,
+        D_ATTACK, D_HELD, D_RELEASE, D_GLIDE,
+        D_PLUCK, D_TWIN, D_DRIVE, D_LEVEL,
+        D_CUT, D_PEAK, D_HEAT, D_SPREAD,
+        D_SHAPE, D_SYNC, D_VIBRATO, D_VIB_RATE,
+        D_ECHO, D_ECHO_TIME, D_ECHO_SYNC, D_ECHO_BACK,
+        D_SPACE, D_SIZE, D_RISE, D_FALL,
+        D_ROUTE, D_ROUTE + 1, D_ROUTE + 2, -1,
+        D_ROUTE + 3, D_ROUTE + 4, D_ROUTE + 5, -1,
+        D_ROUTE + 6, D_ROUTE + 7, D_ROUTE + 8, -1,
+        D_ROUTE + 9, D_ROUTE + 10, D_ROUTE + 11, -1,
+        D_MPE, D_NOTE_BEND, D_BEND, D_TOUCH,
+        D_VOICES, D_LEGATO, -1, -1,
+        D_SCALE, D_ROOT, -1, -1,
+        -1, -1, -1, -1
+    ]
+    return places[page * 4 * 4 + place]
+}

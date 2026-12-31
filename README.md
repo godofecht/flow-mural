@@ -69,9 +69,17 @@ side input. It builds on macOS, for the kind of processor it is built on.
 Tune puts each pluck in tune at any k, and Drift sets how far the pitch moves after it. Listen and
 Width choose between the place of the particle and its speed for each ear. Lean moves the walls of
 the well, Twin adds a second particle, Sway moves k, and a drag in the picture pulls a particle out
-by hand. It has 14 presets. It follows
+by hand. Heat keeps a held particle moving with random kicks. There is a filter with an envelope, an
+echo, a room, vibrato, six tunings, up to 16 voices, 26 presets, a random sound, and A and B to
+compare two sounds. It follows
 [The K-Dial Oscillator](https://k-dial.langer-marc-19.workers.dev/k-dial/), an article and a Mac app. The
 code and the drawing here were written from the physics in the article.
+
+The K-Dial takes MPE and MIDI 2.0, and the note expressions of CLAP and VST3. Each finger bends its
+own note. By default its pressure bows the particle and its slide moves the k of that note. Four
+routes set what else moves: twelve targets, from velocity, pressure, slide, the wheel, the envelope,
+the key and chance. The last page of the editor shows every finger and whether the notes came as MIDI
+1.0, MPE or MIDI 2.0. MIDI-CI, the talk by which devices find out about each other, is missing.
 
 `examples/` holds ten sketches. `controls.flow`, `mixer.flow` and `synth.flow` show every control, `effects.flow`
 the post effects, `listen.flow` draws the sound a host sends, and `live.flow` draws the microphone
@@ -140,6 +148,7 @@ puts it on a layer. Each named value of the sketch is an input that variables an
 | `mic` | The system's input device as the sound of a sketch |
 | `play` | Sound out: a function that fills blocks of samples on a thread of its own |
 | `midi` | Notes, controllers and pitch bend from every MIDI source |
+| `notes` | MIDI 1.0, MPE and MIDI 2.0 for an instrument: bend, pressure, slide and pitch for each note |
 | `widgets`, `controls` | Knob, slider, toggle, button, XY pad, checkbox, choice, tabs, stepper, fader, number box, progress bar, themes |
 | `input` | A text field and a dropdown menu. In a window the field types what the keyboard layout in use gives. Dead keys and input methods are not read |
 | `sets`, `music` | Radio buttons, a slider with two ends, a piano keyboard and an envelope with handles |
@@ -246,13 +255,13 @@ once. A host calls `mural_trim` for a sketch it has stopped drawing.
 ## Tests
 
 ```
-flow test              166 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline` and `kdial`
+flow test              190 checks of pixels, motion, effects, text, controls, typing, clips, blends, layers, combined shapes, pictures, sound, MIDI, memory, the GPU against the CPU, and the sound of `outline` and `kdial`
 flow test --backend=mlir   the same checks through MLIR
 sh tests/embed.sh      a C program loads a sketch library and sends it a tone
 sh tests/yup.sh        a YUI document hosts a sketch and binds a slider to it
 sh tests/visual.sh     every shader compiles, and draws in YUI and in Kahlo
 sh tests/play.sh       sound goes on through slow frames, and an app is built, signed and run
-sh tests/plugin.sh     both plugins in a small host: pitch, timing, state, editor, and the validators
+sh tests/plugin.sh     both plugins in a small host: pitch, timing, state, editor, bends and expression in all three formats, and the validators
 ```
 
 The last two skip what is not installed.

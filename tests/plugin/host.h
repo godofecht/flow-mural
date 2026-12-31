@@ -34,8 +34,8 @@ static const void* extension(const clap_host_t* h, const char* id) {
 }
 static const clap_host_t host = { CLAP_VERSION_INIT, NULL, "host_test", "", "", "1", extension, nothing, nothing, nothing };
 
-typedef union { clap_event_header_t h; clap_event_note_t note; clap_event_param_value_t value; clap_event_midi_t midi; } Event;
-static Event in_list[64];
+typedef union { clap_event_header_t h; clap_event_note_t note; clap_event_param_value_t value; clap_event_midi_t midi; clap_event_midi2_t midi2; clap_event_note_expression_t say; } Event;
+static Event in_list[128];
 static uint32_t in_count;
 static int begun, changed, ended;
 static uint32_t in_size(const clap_input_events_t* l) { (void)l; return in_count; }
@@ -70,6 +70,19 @@ static void set(int id, double v) {
 static void midi(int a, int b, int c) {
     clap_event_midi_t e = { { sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 }, 0, { (uint8_t)a, (uint8_t)b, (uint8_t)c } };
     in_list[in_count++].midi = e;
+}
+static void midi2(uint32_t a, uint32_t b) {
+    clap_event_midi2_t e = { { sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI2, 0 }, 0, { a, b } };
+    in_list[in_count++].midi2 = e;
+}
+/* A note with a number, and what is said about it: -1 is any note. */
+static void note_id(int type, int id, int channel, int key, double vel) {
+    clap_event_note_t e = { { sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, (uint16_t)type, 0 }, id, 0, (int16_t)channel, (int16_t)key, vel };
+    in_list[in_count++].note = e;
+}
+static void say(int what, int id, int key, double v) {
+    clap_event_note_expression_t e = { { sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0 }, what, id, -1, -1, (int16_t)key, v };
+    in_list[in_count++].say = e;
 }
 static double get(Host* h, int id) {
     const clap_plugin_params_t* params = h->p->get_extension(h->p, CLAP_EXT_PARAMS);

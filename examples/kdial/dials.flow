@@ -1,9 +1,13 @@
 # The parameters of the K-Dial: their names, their ranges, what a value means and says, and a line of
 # help for each. The order is the one hosts save automation by, so new ones go at the end.
 
+import .scale { scale_name, root_name }
+import .route { source_name, target_name }
+
 extern {
     function snprintf(out: ptr<u8>, n: i64, fmt: string, ...) -> i32
     function strtod(text: string, end: ptr<ptr<u8>>) -> f64
+    function strcmp(a: string, b: string) -> i32
     function sqrt(x: f64) -> f64
     function pow(x: f64, y: f64) -> f64
     function log(x: f64) -> f64
@@ -26,23 +30,50 @@ export const D_RATE: i32 = 13
 export const D_ATTACK: i32 = 14
 export const D_TWIN: i32 = 15
 export const D_GLIDE: i32 = 16
-export const DIALS: i32 = 17
-# The dials of version 0.1.0.
+export const D_MPE: i32 = 17
+export const D_BEND: i32 = 18
+export const D_NOTE_BEND: i32 = 19
+export const D_VOICES: i32 = 20
+export const D_LEGATO: i32 = 21
+export const D_SCALE: i32 = 22
+export const D_ROOT: i32 = 23
+export const D_HEAT: i32 = 24
+export const D_SPREAD: i32 = 25
+export const D_CUT: i32 = 26
+export const D_PEAK: i32 = 27
+export const D_RISE: i32 = 28
+export const D_FALL: i32 = 29
+export const D_SHAPE: i32 = 30
+export const D_SYNC: i32 = 31
+export const D_VIBRATO: i32 = 32
+export const D_VIB_RATE: i32 = 33
+export const D_ECHO: i32 = 34
+export const D_ECHO_TIME: i32 = 35
+export const D_ECHO_SYNC: i32 = 36
+export const D_ECHO_BACK: i32 = 37
+export const D_SPACE: i32 = 38
+export const D_SIZE: i32 = 39
+# Four routes, each with a source, a target and an amount.
+export const D_ROUTE: i32 = 40
+export const D_TOUCH: i32 = 52
+export const DIALS: i32 = 53
+# The dials of version 0.1.0, and of 0.2.0.
 export const FIRST_DIALS: i32 = 7
+export const SECOND_DIALS: i32 = 17
 
 export function dial_name(i: i32) -> string {
-    let names: array<string, 17> = ["Exponent k", "Pluck strength", "Held damping", "Release damping", "Input gain", "Output level", "Mono", "Lean", "Listen", "Width", "Tune", "Drift", "Sway", "Sway rate", "Attack", "Twin", "Glide"]
+    let names: array<string, 53> = ["Exponent k", "Pluck strength", "Held damping", "Release damping", "Input gain", "Output level", "Mono", "Lean", "Listen", "Width", "Tune", "Drift", "Sway", "Sway rate", "Attack", "Twin", "Glide", "MPE", "Bend range", "Note bend range", "Voices", "Legato", "Scale", "Root", "Heat", "Spread", "Cutoff", "Resonance", "Envelope rise", "Envelope fall", "Sway shape", "Sway sync", "Vibrato", "Vibrato rate", "Echo", "Echo time", "Echo sync", "Echo feedback", "Space", "Space size", "Route 1 from", "Route 1 to", "Route 1 amount", "Route 2 from", "Route 2 to", "Route 2 amount", "Route 3 from", "Route 3 to", "Route 3 amount", "Route 4 from", "Route 4 to", "Route 4 amount", "Touch"]
     return names[i]
 }
 
 # The name under a dial, where there is less room.
 export function dial_short(i: i32) -> string {
-    let names: array<string, 17> = ["Exponent k", "Pluck", "Held damp", "Release damp", "Input", "Output", "Mono", "Lean", "Listen", "Width", "Tune", "Drift", "Sway", "Sway rate", "Attack", "Twin", "Glide"]
+    let names: array<string, 53> = ["Exponent k", "Pluck", "Held damp", "Release damp", "Input", "Output", "Mono", "Lean", "Listen", "Width", "Tune", "Drift", "Sway", "Sway rate", "Attack", "Twin", "Glide", "MPE", "Bend range", "Note bend", "Voices", "Legato", "Scale", "Root", "Heat", "Spread", "Cutoff", "Resonance", "Env rise", "Env fall", "Shape", "Sync", "Vibrato", "Vib rate", "Echo", "Echo time", "Echo sync", "Feedback", "Space", "Size", "From 1", "To 1", "Amount 1", "From 2", "To 2", "Amount 2", "From 3", "To 3", "Amount 3", "From 4", "To 4", "Amount 4", "Touch"]
     return names[i]
 }
 
 export function dial_help(i: i32) -> string {
-    let words: array<string, 17> = [
+    let words: array<string, 53> = [
         "The shape of the well, c |x|^k. At 2 the pitch holds as a note dies away. Above 2 it falls, below 2 it rises.",
         "How fast the hardest key sends the particle off.",
         "Friction while a key is held.",
@@ -59,30 +90,133 @@ export function dial_help(i: i32) -> string {
         "How fast the sway goes.",
         "How long a pluck takes to bring the particle up to speed.",
         "A second particle in each voice, a little out of tune, one to each ear.",
-        "The time from one note to the next, in mono."
+        "The time from one note to the next, in mono.",
+        "Every finger on a channel of its own. Auto waits for the word of the player's device.",
+        "How far the pitch wheel bends, in semitones.",
+        "How far one note bends in MPE and MIDI 2.0. A device can set it too.",
+        "How many particles can sound at once.",
+        "In mono, a key pressed while another is down moves the particle and does not pluck it.",
+        "The tuning of the twelve notes. A stays at 440 Hz.",
+        "The note the scale is built on.",
+        "Random kicks, and friction to match. A held note settles at one warmth and flickers there.",
+        "Places the voices from left to right.",
+        "A low pass filter on each voice. All the way up it is out of the way.",
+        "How much the filter rings at its cutoff.",
+        "How long the envelope takes to come up. A route sends it somewhere.",
+        "How long the envelope takes to fall again.",
+        "The shape of the slow wave that moves k.",
+        "Ties the sway to the tempo and the bars of the song.",
+        "A wave on the pitch.",
+        "How fast the vibrato goes.",
+        "How loud the echo is. It goes from side to side.",
+        "The time to the first echo.",
+        "Ties the echo to the tempo of the song.",
+        "How much of each echo comes round again.",
+        "How much of the room is heard.",
+        "How long the room rings.",
+        "What moves something: how you play, or a wave.",
+        "What it moves. A bow keeps a held particle going.",
+        "How far it moves it, and which way.",
+        "What moves something: how you play, or a wave.",
+        "What it moves. A bow keeps a held particle going.",
+        "How far it moves it, and which way.",
+        "What moves something: how you play, or a wave.",
+        "What it moves. A bow keeps a held particle going.",
+        "How far it moves it, and which way.",
+        "What moves something: how you play, or a wave.",
+        "What it moves. A bow keeps a held particle going.",
+        "How far it moves it, and which way.",
+        "How keys feel. To the right a soft key is louder, to the left it is softer."
     ]
     return words[i]
 }
 
 export function dial_least(i: i32) -> f64 {
-    let v: array<f64, 17> = [1.0, 0.0, 0.0, 0.0, -36.0, -60.0, 0.0, -0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let v: array<f64, 53> = [1.0, 0.0, 0.0, 0.0, -36.0, -60.0, 0.0, -0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, -1.0]
     return v[i]
 }
 
 export function dial_most(i: i32) -> f64 {
-    let v: array<f64, 17> = [8.0, 1.0, 1.0, 1.0, 12.0, 0.0, 1.0, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    let v: array<f64, 53> = [8.0, 1.0, 1.0, 1.0, 12.0, 0.0, 1.0, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 48.0, 96.0, 16.0, 1.0, 5.0, 11.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 4.0, 11.0, 1.0, 1.0, 1.0, 1.0, 11.0, 1.0, 1.0, 1.0, 9.0, 11.0, 1.0, 9.0, 11.0, 1.0, 9.0, 11.0, 1.0, 9.0, 11.0, 1.0, 1.0]
     return v[i]
 }
 
-# The release starts at 5 a second and the sway at one cycle.
+# The release starts at 5 a second, the sway at one cycle and the vibrato at five. Pressure bows the
+# particle, and slide moves k.
 export function dial_start(i: i32) -> f64 {
-    let v: array<f64, 17> = [2.0, 0.5, 0.0, 0.27500954910846337, -8.0, 0.0, 0.0, 0.0, 0.0, 0.35, 1.0, 1.0, 0.0, 0.5466, 0.0, 0.0, 0.0]
+    let v: array<f64, 53> = [2.0, 0.5, 0.0, 0.27500954910846337, -8.0, 0.0, 0.0, 0.0, 0.0, 0.35, 1.0, 1.0, 0.0, 0.5466, 0.0, 0.0, 0.0, 0.0, 2.0, 48.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.7245, 0.0, 0.4082, 0.0, 0.4, 0.0, 0.5, 2.0, 6.0, 0.8, 3.0, 0.0, 0.35, 0.0, 8.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     return v[i]
+}
+
+# A dial that a project from before it does not have. Its routes go nowhere.
+export function dial_without(i: i32) -> f64 {
+    return if i >= D_ROUTE and i < D_ROUTE + 12 and (i - D_ROUTE) % 3 != 1 { 0.0 } else { dial_start(i) }
 }
 
 # What a project saved with version 0.1.0 sounds like.
 export function dial_before(i: i32) -> f64 {
-    return if i == D_WIDTH or i == D_TUNE { 0.0 } else { dial_start(i) }
+    return if i == D_WIDTH or i == D_TUNE { 0.0 } else { dial_without(i) }
+}
+
+# How a dial goes: 0 for any value, 1 for a switch, 2 for whole numbers.
+export function dial_steps(i: i32) -> i32 {
+    if i == D_MONO or i == D_LEGATO {
+        return 1
+    }
+    if (i >= D_MPE and i <= D_ROOT) or i == D_SHAPE or i == D_SYNC or i == D_ECHO_SYNC {
+        return 2
+    }
+    return if i >= D_ROUTE and i < D_TOUCH and (i - D_ROUTE) % 3 != 2 { 2 } else { 0 }
+}
+
+function shape_name(i: i32) -> string {
+    let names: array<string, 5> = ["Sine", "Triangle", "Saw", "Square", "Steps"]
+    return names[i]
+}
+
+function sync_name(i: i32) -> string {
+    let names: array<string, 12> = ["Free", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/4 T", "1/8 T", "1/4 D", "1/8 D"]
+    return names[i]
+}
+
+# The length in quarter notes, or 0 when it is free.
+export function sync_beats(x: f64) -> f64 {
+    let beats: array<f64, 12> = [0.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.6666666666666666, 0.3333333333333333, 1.5, 0.75]
+    return beats[x as i32]
+}
+
+function mpe_name(i: i32) -> string {
+    let names: array<string, 3> = ["Auto", "On", "Off"]
+    return names[i]
+}
+
+# The word for a value of a dial that has words, or "".
+function dial_word(i: i32, n: i32) -> string {
+    if dial_steps(i) == 1 {
+        return if n > 0 { "On" } else { "Off" }
+    }
+    if i == D_MPE {
+        return mpe_name(n)
+    }
+    if i == D_SCALE {
+        return scale_name(n)
+    }
+    if i == D_ROOT {
+        return root_name(n)
+    }
+    if i == D_SHAPE {
+        return shape_name(n)
+    }
+    if i == D_SYNC or i == D_ECHO_SYNC {
+        return sync_name(n)
+    }
+    if i >= D_ROUTE and i < D_TOUCH and (i - D_ROUTE) % 3 == 0 {
+        return source_name(n)
+    }
+    if i >= D_ROUTE and i < D_TOUCH and (i - D_ROUTE) % 3 == 1 {
+        return target_name(n)
+    }
+    return ""
 }
 
 # A damping each second, for a dial from 0 to 1.
@@ -96,6 +230,31 @@ export function attack_time(x: f64) -> f64 {
 
 export function glide_time(x: f64) -> f64 {
     return x * x
+}
+
+export function rise_time(x: f64) -> f64 {
+    return 3.0 * x * x
+}
+
+export function fall_time(x: f64) -> f64 {
+    return 0.02 + 6.0 * x * x
+}
+
+export function echo_time(x: f64) -> f64 {
+    return 0.02 + 1.98 * x * x
+}
+
+# The seconds in which the space falls by 60 dB.
+export function space_time(x: f64) -> f64 {
+    return 0.3 * pow(40.0, x)
+}
+
+export function vibrato_rate(x: f64) -> f64 {
+    return 0.5 * pow(24.0, x)
+}
+
+function cut_hz(x: f64) -> f64 {
+    return 20.0 * pow(2.0, 10.0 * x)
 }
 
 export function sway_rate(x: f64) -> f64 {
@@ -126,10 +285,16 @@ function say_time(t: f64, out: ptr<u8>, n: i64) -> i32 {
 export function dial_say(i: i32, x: f64, out: ptr<u8>, size: i32) -> void {
     let n: i64 = size as i64
     let mut _n: i32 = 0
-    if i == D_K or i == D_PLUCK {
+    if dial_steps(i) > 0 {
+        let whole: i32 = (x + 0.5) as i32
+        let word: string = dial_word(i, whole)
+        if (word as ptr<u8>)[0] != 0 {
+            _n = snprintf(out, n, "%s", word)
+        } else {
+            _n = snprintf(out, n, if i == D_VOICES { "%d" } else { "%d st" }, whole)
+        }
+    } elif i == D_K or i == D_PLUCK {
         _n = snprintf(out, n, "%.2f", x)
-    } elif i == D_MONO {
-        _n = snprintf(out, n, "%s", if x >= 0.5 { "On" } else { "Off" })
     } elif i == D_HELD or i == D_RELEASE {
         _n = snprintf(out, n, "%.2f /s", damping(i, x))
     } elif i == D_LEVEL and x <= -60.0 {
@@ -144,6 +309,20 @@ export function dial_say(i: i32, x: f64, out: ptr<u8>, size: i32) -> void {
         _n = say_time(attack_time(x), out, n)
     } elif i == D_GLIDE {
         _n = say_time(glide_time(x), out, n)
+    } elif i == D_RISE {
+        _n = say_time(rise_time(x), out, n)
+    } elif i == D_FALL {
+        _n = say_time(fall_time(x), out, n)
+    } elif i == D_ECHO_TIME {
+        _n = say_time(echo_time(x), out, n)
+    } elif i == D_SIZE {
+        _n = say_time(space_time(x), out, n)
+    } elif i == D_VIBRATO {
+        _n = snprintf(out, n, "%.1f ct", 100.0 * x)
+    } elif i == D_VIB_RATE {
+        _n = snprintf(out, n, "%.3f Hz", vibrato_rate(x))
+    } elif i == D_CUT {
+        _n = snprintf(out, n, "%.1f Hz", cut_hz(x))
     } else {
         _n = snprintf(out, n, "%.1f %%", x * 100.0)
     }
@@ -160,9 +339,13 @@ function read_time(v: f64, unit: ptr<u8>) -> f64 {
 
 export function dial_read(i: i32, words: string) -> f64 {
     let bytes: ptr<u8> = words as ptr<u8>
-    if i == D_MONO and bytes[0] == 79 {
-        # "On" and "Off" part at the second letter.
-        return if bytes[1] == 110 { 1.0 } else { 0.0 }
+    if dial_steps(i) > 0 {
+        for n in (dial_least(i) as i32) to (dial_most(i) as i32) + 1 {
+            if strcmp(dial_word(i, n), words) == 0 {
+                return n as f64
+            }
+        }
+        return strtod(words, null)
     }
     if i == D_LEVEL and bytes[0] == 45 and bytes[1] == 105 {
         return -60.0
@@ -187,7 +370,28 @@ export function dial_read(i: i32, words: string) -> f64 {
     if i == D_TWIN {
         return v / 30.0
     }
-    if i == D_K or i == D_PLUCK or i == D_DRIVE or i == D_LEVEL or i == D_MONO {
+    if i == D_RISE {
+        return if v <= 0.0 { 0.0 } else { sqrt(read_time(v, end) / 3.0) }
+    }
+    if i == D_FALL {
+        let t: f64 = read_time(v, end)
+        return if t <= 0.02 { 0.0 } else { sqrt((t - 0.02) / 6.0) }
+    }
+    if i == D_ECHO_TIME {
+        let t: f64 = read_time(v, end)
+        return if t <= 0.02 { 0.0 } else { sqrt((t - 0.02) / 1.98) }
+    }
+    if i == D_SIZE {
+        let t: f64 = read_time(v, end)
+        return if t <= 0.3 { 0.0 } else { log(t / 0.3) / log(40.0) }
+    }
+    if i == D_VIB_RATE {
+        return if v <= 0.5 { 0.0 } else { log(v / 0.5) / log(24.0) }
+    }
+    if i == D_CUT {
+        return if v <= 20.0 { 0.0 } else { log(v / 20.0) / log(1024.0) }
+    }
+    if i == D_K or i == D_PLUCK or i == D_DRIVE or i == D_LEVEL {
         return v
     }
     return v / 100.0

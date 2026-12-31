@@ -413,6 +413,13 @@ OSStatus AUMethodGetPropertyInfo(
         CPLUG_SAFE_SET_PTR(outDataSize, sizeof(AudioUnitParameterNameInfo));
         break;
 
+#if CPLUG_WANT_NOTE_EXPRESSION
+    case kAudioUnitProperty_SupportsMPE: // Mural
+        CPLUG_LOG_ASSERT_RETURN(inScope == kAudioUnitScope_Global, kAudioUnitErr_InvalidScope);
+        CPLUG_SAFE_SET_PTR(outDataSize, sizeof(UInt32));
+        CPLUG_SAFE_SET_PTR(outWritable, false);
+        break;
+#endif
 #if CPLUG_WANT_MIDI_INPUT || CPLUG_WANT_MIDI_OUTPUT
     case kAudioUnitProperty_AudioUnitMIDIProtocol: // W1
         CPLUG_LOG_ASSERT_RETURN(inScope == kAudioUnitScope_Global, kAudioUnitErr_InvalidScope);
@@ -756,6 +763,12 @@ static OSStatus AUMethodGetProperty(
     }
 
     // W1: MIDI 2.0, in through kMusicDeviceMIDIEventListSelect and out through the event list callback
+#if CPLUG_WANT_NOTE_EXPRESSION
+    case kAudioUnitProperty_SupportsMPE: // Mural
+        *(UInt32*)outData = 1;
+        *ioDataSize       = sizeof(UInt32);
+        break;
+#endif
 #if CPLUG_WANT_MIDI_INPUT || CPLUG_WANT_MIDI_OUTPUT
     case kAudioUnitProperty_AudioUnitMIDIProtocol:
         *(SInt32*)outData = kMIDIProtocol_2_0;
@@ -1219,7 +1232,7 @@ bool AUv2ProcessContextTranslator_dequeueEvent(CplugProcessContext* ctx, CplugEv
 
     CPLUG_LOG_ASSERT(translator->midiIdx < ARRSIZE(translator->auv2->events));
     const CplugEvent* cachedEvent = &translator->auv2->events[translator->midiIdx];
-    if (cachedEvent->midi.frame != frameIdx)
+    if (cachedEvent->midi.frame > frameIdx) // Mural: an event out of order is late, and comes now
     {
         event->processAudio.type     = CPLUG_EVENT_PROCESS_AUDIO;
         event->processAudio.endFrame = cachedEvent->midi.frame;

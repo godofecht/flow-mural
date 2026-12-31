@@ -1,12 +1,68 @@
-# The sounds it comes with. Each is a row of all the dials, in their order.
+# The sounds it comes with. The first are rows of the seventeen dials of version 0.2.0. The later ones
+# name the dials that are not at their start.
 
-import .dials { DIALS, dial_start, dial_before }
+import .dials { DIALS, SECOND_DIALS, D_LEVEL, D_MPE, D_ROOT, D_DRIVE, D_MONO, D_GLIDE, D_TUNE, D_TOUCH, D_PLUCK, D_HELD, D_ATTACK, D_RISE, D_CUT, D_LEAN, D_SPACE, D_ECHO, D_HEAT, D_SWAY, D_VIBRATO, D_ECHO_BACK, D_ROUTE, dial_least, dial_most, dial_steps, dial_start, dial_before }
 
-export const PRESETS: i32 = 14
+export const PRESETS: i32 = 26
 
 export function preset_name(i: i32) -> string {
-    let names: array<string, 14> = ["Start", "As in the article", "Falling drum", "Rising pluck", "Glass", "Slow well", "Speed bass", "Reed", "Leaning organ", "Breathing k", "Rubber lead", "Upward", "Two of them", "Far walls"]
+    let names: array<string, 26> = ["Start", "As in the article", "Falling drum", "Rising pluck", "Glass", "Slow well", "Speed bass", "Reed", "Leaning organ", "Breathing k", "Rubber lead", "Upward", "Two of them", "Far walls", "Bowed glass", "Five fingers", "Warm air", "Boiling drum", "Echo pluck", "Filter bass", "Square dance", "Chance bells", "Vibrato lead", "Cathedral", "Soft keys", "Steps"]
     return names[i]
+}
+
+const SETTINGS: i32 = 201
+
+# Three numbers each: the preset, the dial and its value.
+function later_value(i: i32, dial: i32) -> f64 {
+    let v: array<f64, 603> = [
+        14.0, 0.0, 2.6, 14.0, 1.0, 0.25, 14.0, 2.0, 0.3, 14.0, 3.0, 0.3, 14.0, 4.0, -6.0,
+        14.0, 8.0, 0.3, 14.0, 9.0, 0.8, 14.0, 11.0, 0.4, 14.0, 15.0, 0.15, 14.0, 20.0, 15.0,
+        14.0, 38.0, 0.35, 14.0, 39.0, 0.6, 14.0, 40.0, 2.0, 14.0, 41.0, 6.0, 14.0, 42.0, 1.0,
+        14.0, 43.0, 3.0, 14.0, 44.0, 0.0, 14.0, 45.0, 0.3, 15.0, 0.0, 3.0, 15.0, 1.0, 0.4,
+        15.0, 2.0, 0.2, 15.0, 3.0, 0.35, 15.0, 4.0, -6.0, 15.0, 8.0, 0.4, 15.0, 9.0, 0.5,
+        15.0, 11.0, 0.5, 15.0, 20.0, 15.0, 15.0, 26.0, 0.62, 15.0, 27.0, 0.2, 15.0, 40.0, 2.0,
+        15.0, 41.0, 8.0, 15.0, 42.0, 0.4, 15.0, 43.0, 3.0, 15.0, 44.0, 0.0, 15.0, 45.0, 0.45,
+        15.0, 46.0, 2.0, 15.0, 47.0, 6.0, 15.0, 48.0, 0.7, 16.0, 0.0, 2.0, 16.0, 1.0, 0.1,
+        16.0, 2.0, 0.25, 16.0, 3.0, 0.25, 16.0, 4.0, -15.5, 16.0, 14.0, 0.35, 16.0, 9.0, 1.0,
+        16.0, 24.0, 0.7, 16.0, 15.0, 0.4, 16.0, 26.0, 0.75, 16.0, 20.0, 10.0, 16.0, 38.0, 0.45,
+        16.0, 39.0, 0.7, 17.0, 0.0, 6.0, 17.0, 1.0, 0.95, 17.0, 2.0, 0.5, 17.0, 3.0, 0.5,
+        17.0, 4.0, -7.0, 17.0, 5.0, -1.0, 17.0, 24.0, 0.25, 17.0, 9.0, 0.6, 17.0, 38.0, 0.25,
+        17.0, 39.0, 0.35, 17.0, 46.0, 6.0, 17.0, 47.0, 1.0, 17.0, 48.0, 0.4, 17.0, 29.0, 0.13,
+        18.0, 0.0, 1.5, 18.0, 1.0, 0.7, 18.0, 2.0, 0.42, 18.0, 3.0, 0.4, 18.0, 4.0, -6.0,
+        18.0, 5.0, -1.0, 18.0, 8.0, 0.2, 18.0, 9.0, 0.4, 18.0, 25.0, 0.5, 18.0, 34.0, 0.45,
+        18.0, 36.0, 11.0, 18.0, 37.0, 0.5, 18.0, 38.0, 0.2, 18.0, 39.0, 0.45, 19.0, 0.0, 5.0,
+        19.0, 1.0, 0.6, 19.0, 2.0, 0.1, 19.0, 3.0, 0.6, 19.0, 4.0, -4.0, 19.0, 5.0, -2.0,
+        19.0, 6.0, 1.0, 19.0, 16.0, 0.2, 19.0, 21.0, 1.0, 19.0, 8.0, 0.8, 19.0, 9.0, 0.1,
+        19.0, 11.0, 0.3, 19.0, 26.0, 0.32, 19.0, 27.0, 0.55, 19.0, 29.0, 0.2, 19.0, 46.0, 6.0,
+        19.0, 47.0, 8.0, 19.0, 48.0, 0.4, 20.0, 0.0, 2.4, 20.0, 1.0, 0.55, 20.0, 2.0, 0.05,
+        20.0, 3.0, 0.35, 20.0, 4.0, -7.0, 20.0, 5.0, -2.0, 20.0, 8.0, 0.6, 20.0, 9.0, 0.5,
+        20.0, 11.0, 0.2, 20.0, 12.0, 0.5, 20.0, 30.0, 3.0, 20.0, 31.0, 6.0, 20.0, 34.0, 0.25,
+        20.0, 36.0, 7.0, 20.0, 38.0, 0.2, 21.0, 0.0, 2.0, 21.0, 1.0, 0.6, 21.0, 2.0, 0.25,
+        21.0, 3.0, 0.15, 21.0, 4.0, -7.0, 21.0, 7.0, 0.4, 21.0, 9.0, 0.6, 21.0, 25.0, 0.8,
+        21.0, 34.0, 0.3, 21.0, 35.0, 0.5, 21.0, 38.0, 0.5, 21.0, 39.0, 0.75, 21.0, 46.0, 8.0,
+        21.0, 47.0, 3.0, 21.0, 48.0, 0.8, 21.0, 49.0, 8.0, 21.0, 50.0, 0.0, 21.0, 51.0, 0.12,
+        22.0, 0.0, 3.5, 22.0, 1.0, 0.6, 22.0, 2.0, 0.05, 22.0, 3.0, 0.5, 22.0, 4.0, -4.0,
+        22.0, 5.0, -3.0, 22.0, 6.0, 1.0, 22.0, 21.0, 1.0, 22.0, 16.0, 0.22, 22.0, 8.0, 0.7,
+        22.0, 9.0, 0.3, 22.0, 11.0, 0.3, 22.0, 32.0, 0.18, 22.0, 33.0, 0.76, 22.0, 34.0, 0.25,
+        22.0, 35.0, 0.42, 22.0, 38.0, 0.2, 22.0, 46.0, 2.0, 22.0, 47.0, 8.0, 22.0, 48.0, 0.3,
+        22.0, 26.0, 0.7, 22.0, 27.0, 0.3, 23.0, 0.0, 2.2, 23.0, 1.0, 0.45, 23.0, 2.0, 0.05,
+        23.0, 3.0, 0.2, 23.0, 4.0, -7.0, 23.0, 5.0, -2.0, 23.0, 14.0, 0.45, 23.0, 7.0, 0.25,
+        23.0, 9.0, 1.0, 23.0, 11.0, 0.3, 23.0, 15.0, 0.5, 23.0, 38.0, 0.75, 23.0, 39.0, 0.9,
+        23.0, 20.0, 10.0, 24.0, 0.0, 1.8, 24.0, 1.0, 0.7, 24.0, 2.0, 0.2, 24.0, 3.0, 0.55,
+        24.0, 4.0, -8.0, 24.0, 5.0, 0.0, 24.0, 9.0, 0.4, 24.0, 11.0, 0.5, 24.0, 26.0, 0.55,
+        24.0, 25.0, 0.4, 24.0, 38.0, 0.15, 24.0, 39.0, 0.4, 24.0, 46.0, 1.0, 24.0, 47.0, 8.0,
+        24.0, 48.0, 0.35, 24.0, 49.0, 1.0, 24.0, 50.0, 0.0, 24.0, 51.0, 0.15, 25.0, 0.0, 3.0,
+        25.0, 1.0, 0.5, 25.0, 2.0, 0.0, 25.0, 3.0, 0.4, 25.0, 4.0, -8.0, 25.0, 5.0, -2.0,
+        25.0, 8.0, 0.5, 25.0, 9.0, 0.7, 25.0, 11.0, 0.1, 25.0, 12.0, 0.7, 25.0, 30.0, 4.0,
+        25.0, 31.0, 7.0, 25.0, 24.0, 0.05, 25.0, 34.0, 0.3, 25.0, 36.0, 11.0, 25.0, 37.0, 0.45,
+        25.0, 38.0, 0.2
+    ]
+    for n in 0 to SETTINGS {
+        if v[n * 3] as i32 == i and v[n * 3 + 1] as i32 == dial {
+            return v[n * 3 + 2]
+        }
+    }
+    return dial_start(dial)
 }
 
 export function preset_value(i: i32, dial: i32) -> f64 {
@@ -15,6 +71,12 @@ export function preset_value(i: i32, dial: i32) -> f64 {
     }
     if i == 1 {
         return dial_before(dial)
+    }
+    if i >= 14 {
+        return later_value(i, dial)
+    }
+    if dial >= SECOND_DIALS {
+        return dial_start(dial)
     }
     #   k    pluck held  rel   in     out   mono lean  listen width tune drift sway rate  attack twin glide
     let v: array<f64, 204> = [
@@ -31,7 +93,7 @@ export function preset_value(i: i32, dial: i32) -> f64 {
         2.0, 0.5,  0.1,  0.3,  -7.0,  -2.0, 0.0, 0.0,  0.5,  0.3,  1.0, 1.0, 0.0,  0.5466, 0.03, 0.7,  0.0,
         8.0, 0.4,  0.15, 0.25, -8.0,  -2.0, 0.0, 0.0,  0.2,  1.0,  1.0, 1.0, 0.3,  0.1,    0.1,  0.3,  0.0
     ]
-    return v[(i - 2) * DIALS + dial]
+    return v[(i - 2) * SECOND_DIALS + dial]
 }
 
 export function preset_take(i: i32, v: ptr<f64>) -> void {
@@ -48,6 +110,7 @@ export function preset_of(v: ptr<f64>) -> i32 {
             let off: f64 = v[n] - preset_value(i, n)
             if off > 0.00001 or off < -0.00001 {
                 same = false
+                break
             }
         }
         if same {
@@ -55,4 +118,44 @@ export function preset_of(v: ptr<f64>) -> i32 {
         }
     }
     return -1
+}
+
+# A sound nobody chose. The levels, the voices and how the player's device is read stay as they are,
+# and what makes a sound hard to play is rare.
+export function preset_chance(v: ptr<f64>, seed: i64) -> void {
+    let mut n: i64 = seed
+    for i in 0 to DIALS {
+        n = (n * 1103515245 + 12345) & 2147483647
+        let x: f64 = ((n >> 8) as f64) / 8388608.0
+        n = (n * 1103515245 + 12345) & 2147483647
+        let rare: bool = ((n >> 16) & 3) != 0
+        if i == D_LEVEL or i == D_DRIVE or i == D_MONO or i == D_GLIDE or i == D_TUNE or i == D_TOUCH or (i >= D_MPE and i <= D_ROOT) {
+            continue
+        }
+        let lo: f64 = dial_least(i)
+        let hi: f64 = dial_most(i)
+        let mut to_be: f64 = lo + (hi - lo) * x
+        if i == D_PLUCK {
+            to_be = 0.4 + 0.5 * x
+        } elif i == D_HELD or i == D_ATTACK or i == D_RISE {
+            to_be = 0.6 * x * x
+        } elif i == D_CUT {
+            to_be = if rare { 1.0 } else { 0.4 + 0.5 * x }
+        } elif i == D_LEAN {
+            to_be = (x - 0.5) * 1.2
+        } elif i == D_SPACE or i == D_ECHO or i == D_HEAT or i == D_SWAY or i == D_VIBRATO {
+            to_be = if rare { 0.0 } else { 0.5 * x }
+        } elif i == D_ECHO_BACK {
+            to_be = 0.7 * x
+        } elif i >= D_ROUTE and i < D_ROUTE + 6 {
+            # The first two routes belong to the fingers.
+            to_be = dial_start(i)
+        } elif i >= D_ROUTE and (i - D_ROUTE) % 3 == 2 {
+            to_be = (x - 0.5) * 0.7
+        }
+        if dial_steps(i) > 0 {
+            to_be = ((to_be + 0.5) as i32) as f64
+        }
+        v[i] = to_be
+    }
 }

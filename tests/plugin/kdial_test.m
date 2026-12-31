@@ -1,8 +1,10 @@
 /* The plugin of examples/kdial in the host of host.h. Built and run by tests/plugin.sh. */
 #import "host.h"
+#include <sys/wait.h>
+#include <unistd.h>
 
-enum { K, PLUCK, HELD, RELEASE, INPUT, OUTPUT, MONO, LEAN, LISTEN, WIDTH, TUNE, DRIFT, SWAY, RATE, ATTACK, TWIN, GLIDE, COUNT };
-enum { PRESETS = 14 };
+enum { K, PLUCK, HELD, RELEASE, INPUT, OUTPUT, MONO, LEAN, LISTEN, WIDTH, TUNE, DRIFT, SWAY, RATE, ATTACK, TWIN, GLIDE, MPE, BEND, NOTE_BEND, VOICES, CUT = 26, ECHO_LEVEL = 34, SPACE = 38, COUNT = 53 };
+enum { PRESETS = 26 };
 
 /* The pitch of a note at an exponent, from the exact period of the well. */
 static double want(double hz, double k, double pluck) {
@@ -61,6 +63,51 @@ static void exponents(double rate) {
     }
 }
 
+static double heard(Host* h) { play(h, 24000, 0); play(h, 48000, 0); return pitch(48000, 0, 47998); }
+
+/* Notes in each of the ways a host can send them. A at 440 Hz is note 69. */
+static void expression(void) {
+    Host h = open_at(48000, 256);
+    note_id(CLAP_EVENT_NOTE_ON, 5, 0, 69, 0.8); note_id(CLAP_EVENT_NOTE_ON, 6, 0, 45, 0.8);
+    say(CLAP_NOTE_EXPRESSION_TUNING, 5, -1, 1.5); say(CLAP_NOTE_EXPRESSION_VOLUME, 6, -1, 0);
+    double hz = heard(&h);
+    CHECK(cents(hz, 440 * pow(2, 0.125)) < 1, "tuning gives %.2f Hz", hz);
+    note_id(CLAP_EVENT_NOTE_CHOKE, 5, -1, -1, 0);
+    play(&h, 4800, 0); play(&h, 4800, 0);
+    CHECK(peak(0, 4800) < 0.0001, "a choked note goes on: %g", peak(0, 4800));
+    note_id(CLAP_EVENT_NOTE_ON, 7, 0, 60, 0.8); play(&h, 4800, 0);
+    note_id(CLAP_EVENT_NOTE_OFF, -1, -1, -1, 0); /* every note */
+    play(&h, 48000 * 5, 0);
+    CHECK(peak(48000 * 4, 48000 * 5) == 0, "a note off for all leaves some");
+    shut(&h);
+
+    h = open_at(48000, 256); /* MPE: a zone, a bend of 12 in 48, and then the note */
+    midi(0xB0, 101, 0); midi(0xB0, 100, 6); midi(0xB0, 6, 15);
+    midi(0xE1, 0, 80); midi(0x91, 57, 100);
+    hz = heard(&h);
+    CHECK(cents(hz, 440) < 5, "MPE gives %.2f Hz", hz);
+    midi(0xE0, 127, 127); /* the master moves every finger by two semitones */
+    hz = heard(&h);
+    CHECK(cents(hz, 493.88) < 5, "the MPE master gives %.2f Hz", hz);
+    shut(&h);
+
+    h = open_at(48000, 256); /* the same range from the dial, when MPE is on */
+    set(MPE, 1); set(NOTE_BEND, 24);
+    midi(0xE3, 0, 96); midi(0x93, 57, 100);
+    hz = heard(&h);
+    CHECK(cents(hz, 440) < 5, "a finger's range of 24 gives %.2f Hz", hz);
+    shut(&h);
+
+    h = open_at(48000, 256); /* MIDI 2.0: a pitch of 69.5 with the note, then a bend of the note */
+    midi2(0x40903C03, 0xC0000000u | 69 << 9 | 256);
+    hz = heard(&h);
+    CHECK(cents(hz, 440 * pow(2, 0.5 / 12)) < 1, "MIDI 2.0 pitch gives %.2f Hz", hz);
+    midi2(0x40200007, 2u << 25); midi2(0x40603C00, 0xFFFFFFFF);
+    hz = heard(&h);
+    CHECK(cents(hz, 440 * pow(2, 2.5 / 12)) < 1, "MIDI 2.0 bend gives %.2f Hz", hz);
+    shut(&h);
+}
+
 static void states(void) {
     static Store a;
     Host h = open_at(48000, 256), k = open_at(48000, 256);
@@ -79,6 +126,12 @@ static void states(void) {
     memcpy(old.bytes + 8, was, sizeof was);
     old.size = 8 + sizeof was;
     CHECK(load(&k, &old) && get(&k, K) == 4 && get(&k, OUTPUT) == -3 && get(&k, TUNE) == 0 && get(&k, WIDTH) == 0 && get(&k, DRIFT) == 1, "an old project: k %g, tune %g", get(&k, K), get(&k, TUNE));
+    /* And from 0.2.0: seventeen dials, and no routes. */
+    double then[18] = { 2, 6, 0.95, 0.62, 0.45, -8, -2, 0, 0.1, 0.2, 0.3, 1, 1, 0, 0.5, 0.1, 0.2, 0.3 };
+    memcpy(old.bytes + 8, then, sizeof then);
+    old.size = 8 + sizeof then;
+    CHECK(load(&k, &old) && get(&k, K) == 6 && get(&k, GLIDE) == 0.3 && get(&k, 42) == 0 && get(&k, 45) == 0, "a 0.2.0 project: k %g, routes %g and %g", get(&k, K), get(&k, 42), get(&k, 45));
+    CHECK(get(&k, VOICES) == 8 && get(&k, SPACE) == 0 && get(&k, ECHO_LEVEL) == 0 && get(&k, CUT) == 1, "a 0.2.0 project has new effects");
     shut(&h); shut(&k);
 }
 
@@ -88,10 +141,16 @@ static void rough(void) {
     srand(3);
     for (int i = 0; i < 1500; i++) {
         double r[COUNT];
+        clap_param_info_t about;
+        const clap_plugin_params_t* params = h.p->get_extension(h.p, CLAP_EXT_PARAMS);
         for (int n = 0; n < COUNT; n++) r[n] = rand() / (double)RAND_MAX;
-        set(K, 1 + 7 * r[0]); set(PLUCK, r[1]); set(HELD, r[2]); set(RELEASE, r[3]); set(INPUT, -36 + 48 * r[4]);
-        set(LEAN, -0.8 + 1.6 * r[LEAN]);
-        for (int n = LISTEN; n < COUNT; n++) set(n, r[n]);
+        for (int n = 0; n < COUNT; n++) {
+            CHECK(params->get_info(h.p, n, &about), "dial %d", n);
+            if (n != MONO) set(n, about.min_value + (about.max_value - about.min_value) * r[n]);
+        }
+        midi(0xE0 | i % 16, (int)(127 * r[1]), (int)(127 * r[2]));
+        midi(0xD0 | i % 16, (int)(127 * r[3]), 0);
+        midi(0xB0 | i % 16, 74, (int)(127 * r[4]));
         if (i % 5 == 0) midi(0xB0, 1, (int)(127 * r[0]));
         if (i % 9 == 0) set(MONO, r[6] > 0.5);
         if (i % 2) note(12 + (int)(110 * r[5]), 0.1 + 0.9 * r[6], (uint32_t)(63 * r[0]));
@@ -117,6 +176,19 @@ static void speed(void) {
     }
 }
 
+/* Sixteen voices with every new part of the sound at work. */
+static void most(void) {
+    Host h = open_at(48000, 64);
+    set(K, 7.3); set(TWIN, 0.5); set(VOICES, 16); set(24, 0.5); set(CUT, 0.7); set(ECHO_LEVEL, 0.5); set(SPACE, 0.5); set(32, 0.3);
+    for (int n = 0; n < 16; n++) note(48 + n * 3, 0.9, 0);
+    play(&h, 4800, 0);
+    worst_ms = sum_ms = 0; blocks_run = 0;
+    play(&h, 48000 * 3, 0);
+    printf("sixteen notes with twins, heat, filter, echo and space: %.3f ms a block, %.3f at worst, of 1.333\n", sum_ms / blocks_run, worst_ms);
+    CHECK(sum_ms / blocks_run < 0.7, "too slow");
+    shut(&h);
+}
+
 static void editor(const char* shot) {
     Host h = open_at(48000, 256);
     const clap_plugin_gui_t* gui = h.p->get_extension(h.p, CLAP_EXT_GUI);
@@ -134,6 +206,27 @@ static void editor(const char* shot) {
     play(&h, 48000 * 5, 0);
     spin(0.1);
 
+    /* The other pages: a finger of MPE, and a picture of each if one is asked for. */
+    set(MPE, 1);
+    midi(0xB1, 74, 110); midi(0xD1, 90, 0); midi(0xE1, 0, 66); midi(0x91, 57, 100); midi(0xD2, 40, 0); midi(0x92, 64, 90);
+    play(&h, 4800, 0);
+    for (int page = 1; page < 4; page++) {
+        char name[1024];
+        drag(v, 616 + 111 * page + 50, 245, 0, 0);
+        spin(0.4);
+        snprintf(name, sizeof name, "%s.%d", shot ? shot : "", page);
+        n = colors(v, shot ? name : NULL);
+        CHECK(n > 60, "page %d has %d colors", page, n);
+    }
+    /* On the last page the second dial of the second row is Legato, a switch: it goes over whole. */
+    drag(v, 816, 396, 0, -60);
+    play(&h, 512, 0);
+    CHECK(get(&h, 21) == 1, "Legato is %g", get(&h, 21));
+    set(21, 0); set(MPE, 0);
+    midi(0x81, 57, 0); midi(0x82, 64, 0);
+    drag(v, 666, 245, 0, 0);
+    play(&h, 48000 * 5, 0);
+
     begun = changed = ended = 0;
     drag(v, 720, 300, 0, -30);
     play(&h, 512, 0);
@@ -149,6 +242,25 @@ static void editor(const char* shot) {
     CHECK(get(&h, MONO) == 1, "Mono");
     drag(v, 900, 33, 0, 0);
     play(&h, 512, 0);
+
+    /* B holds a sound of its own, and A is as it was. Random changes many dials. */
+    set(K, 5); play(&h, 512, 0); spin(0.1);
+    drag(v, 774, 33, 0, 0); play(&h, 512, 0);
+    CHECK(get(&h, K) == 2, "B has k %g", get(&h, K));
+    drag(v, 655, 33, 0, 0); play(&h, 512, 0);
+    double other = get(&h, PLUCK);
+    drag(v, 728, 33, 0, 0); play(&h, 512, 0);
+    CHECK(get(&h, K) == 5, "A has k %g", get(&h, K));
+    drag(v, 774, 33, 0, 0); play(&h, 512, 0);
+    CHECK(get(&h, PLUCK) == other && other != 0.8, "B lost its random sound: %g, %g", get(&h, PLUCK), other);
+    drag(v, 728, 33, 0, 0);
+    for (int i = 0; i < COUNT; i++) {
+        clap_param_info_t about;
+        const clap_plugin_params_t* params = h.p->get_extension(h.p, CLAP_EXT_PARAMS);
+        params->get_info(h.p, i, &about);
+        set(i, about.default_value);
+    }
+    play(&h, 512, 0); spin(0.1);
 
     /* A particle pulled out by hand sounds, harder further out, and ends when it is let go. */
     begun = 0;
@@ -202,15 +314,25 @@ static void editor(const char* shot) {
 
 int main(int argc, char** argv) {
     @autoreleasepool {
+        /* The parts have nothing to do with each other, so each is a process of its own. They part before
+         * the plugin is loaded. The editor stays in this one. */
+        enum { PARTS = 4 };
+        pid_t others[PARTS];
+        int part = PARTS;
+        fflush(stdout);
+        for (int i = 0; i < PARTS; i++) if (!(others[i] = fork())) { part = i; break; }
         if (!load_plugin(argv[1])) return 1;
-        double rates[] = { 44100, 48000, 96000 };
         int sizes[] = { 1, 64, 333, 1024 };
-        for (int r = 0; r < 3; r++) for (int s = 0; s < 4; s++) if (sizes[s] > 1 || r == 0) sound(rates[r], sizes[s]);
-        exponents(44100); exponents(96000);
-        states();
-        rough();
-        speed();
+        if (part == 0) for (int s = 0; s < 4; s++) sound(44100, sizes[s]);
+        if (part == 1) for (int s = 1; s < 4; s++) { sound(48000, sizes[s]); sound(96000, sizes[s]); }
+        if (part == 2) { exponents(44100); exponents(96000); }
+        if (part == 3) { expression(); states(); rough(); speed(); most(); }
+        if (part < PARTS) { fflush(stdout); _exit(failed != 0); }
         editor(argc > 2 && argv[2][0] ? argv[2] : NULL);
+        for (int i = 0; i < PARTS; i++) {
+            int end = 1;
+            CHECK(waitpid(others[i], &end, 0) == others[i] && end == 0, "part %d", i);
+        }
         printf(failed ? "%d checks FAILED\n" : "kdial_test: all checks passed\n", failed);
     }
     return failed != 0;

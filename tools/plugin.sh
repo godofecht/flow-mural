@@ -62,7 +62,10 @@ $cc -I"$here/native/plug" -o "$work/ask" "$work/ask.c" "$work"/o/*.o $libs
 "$work/ask" >"$work/said"
 line() { sed -n "$1p" "$work/said"; }
 id=$(line 1); title=$(line 2); maker=$(line 3); version=$(line 4); code=$(line 5); makercode=$(line 6); about=$(line 7); count=$(line 9)
-side=0; [ "$(line 8)" != side ] || side=1
+side=0; expression=0
+for word in $(line 8); do
+    case $word in side) side=1 ;; expression) expression=1 ;; esac
+done
 [ ${#code} = 4 ] && [ ${#makercode} = 4 ] || { echo "mural: the two codes in plug_info need four letters each" >&2; exit 1; }
 case "$title$maker$about" in *[\<\>\&\"\\/]*) echo 'mural: the names in plug_info cannot hold < > & " \ or /' >&2; exit 1 ;; esac
 class=$(printf %s "$id" | tr -c 'A-Za-z0-9' '_')
@@ -85,6 +88,8 @@ cat >"$work/config.h" <<CONFIG
 #define CPLUG_GUI_RESIZABLE 1
 #define CPLUG_NUM_PARAMS $count
 #define CPLUG_EVENT_FRAME_QUANTIZE 1
+#define CPLUG_EVENT_QUEUE_SIZE 1024
+#define CPLUG_WANT_NOTE_EXPRESSION $expression
 #define CPLUG_VST3_CATEGORIES "Instrument|Synth"
 #define CPLUG_VST3_TUID_COMPONENT '$code', 'comp', '$makercode', 0
 #define CPLUG_VST3_TUID_CONTROLLER '$code', 'edit', '$makercode', 0

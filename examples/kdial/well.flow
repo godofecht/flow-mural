@@ -1,29 +1,77 @@
-# The instrument: eight voices, each a particle and a twin, and what the dials do to them.
-#
-# Where a particle is and how fast it goes are two sounds of one pitch, a quarter of a cycle apart. Each
-# ear hears the particle along its own direction in the picture of the two.
+# The instrument: up to sixteen voices, each a particle and a twin, and the notes that move them.
+# render.flow makes their sound.
 
-import .particle { Particle, particle_run, pace, reach, weigh }
+import mural.notes { Notes, Said, notes_new, notes_free, notes_reset, notes_settle, note_bend, note_press, note_slide, note_gain, note_pan, note_pitch, master_of, governs, SAID_ON, SAID_OFF, SAID_PEDAL, SAID_SOSTENUTO, SAID_SOFT, SAID_ALL_UP, SAID_SILENCE, SAID_DETACH }
+import .particle { Particle }
+import .scale { scale_pitch }
+import .route { Route, ROUTES, INTO_BOW }
+import .room { Room, room_new, room_free, room_rate, room_clear }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
     function pow(x: f64, y: f64) -> f64
-    function exp(x: f64) -> f64
     function fabs(x: f64) -> f64
-    function sin(x: f64) -> f64
-    function cos(x: f64) -> f64
-    function tanh(x: f64) -> f64
 }
 
-export const VOICES: i32 = 8
-const QUARTER: f64 = 1.5707963267948966
+export const VOICES: i32 = 16
+
+# What a host can say about one note. The first seven are the numbers CLAP uses.
+export const FEEL_VOLUME: i32 = 0
+export const FEEL_PAN: i32 = 1
+export const FEEL_TUNING: i32 = 2
+export const FEEL_VIBRATO: i32 = 3
+export const FEEL_EXPRESSION: i32 = 4
+export const FEEL_BRIGHTNESS: i32 = 5
+export const FEEL_PRESSURE: i32 = 6
+export const FEEL_CHOKE: i32 = 7
 
 export struct Voice {
     # Whether it moves, whether its key or the pedal holds it, and its note.
     on: bool,
     held: bool,
     note: i32,
+    # The channel it came on, and the number a host gave it, or -1.
+    channel: i32,
+    id: i32,
+    # Held by the middle pedal.
+    kept: bool,
+    # Set when it no longer follows the controls of its own note, and what they were then.
+    loose: bool,
+    last_bend: f64,
+    last_press: f64,
+    last_slide: f64,
+    last_gain: f64,
+    last_pan: f64,
+    # A pitch the note itself named, in semitones, or -1, and an offset it came with.
+    fixed: f64,
+    offset: f64,
+    # What a host said about it, by the numbers above.
+    told: array<f64, 7>,
+    # How hard it was struck and let go, and a number from -1 to 1 that is its own.
+    vel: f64,
+    lift: f64,
+    luck: f64,
+    # What the player does, smoothed.
+    bend: f64,
+    press: f64,
+    slide: f64,
+    loud: f64,
+    aside: f64,
+    # The envelope, and whether it still rises.
+    env: f64,
+    rises: bool,
+    # What the routes made of the dials: its k and lean, the ears if they are its own, the gains, and
+    # the filter with its four memories.
+    k: f64,
+    lean: f64,
+    own_ears: bool,
+    ears: array<f64, 4>,
+    gain_l: f64,
+    gain_r: f64,
+    warm: f64,
+    cut: f64,
+    filter: array<f64, 4>,
     a: Particle,
     twin: Particle,
     # The note it is at on its way to `note`, the speed it was struck with, and its cycles a second.
@@ -36,10 +84,16 @@ export struct Voice {
 
 export struct Well {
     v: ptr<Voice>,
-    # The notes that are down, in the order they came, or 0.
+    # What the players do.
+    m: ptr<Notes>,
+    # The notes that are down on each channel, in the order they came, or 0.
     down: ptr<i32>,
     count: i32,
     pedal: bool,
+    # How far the soft pedal is down.
+    soft: f64,
+    # How many voices play.
+    voices: i32,
     rate: f64,
     k: f64,
     lean: f64,
@@ -51,11 +105,39 @@ export struct Well {
     # How much of the pitch at the pluck is put right, and how much it moves as the note dies away.
     tune: f64,
     drift: f64,
-    # A slow wave on k, in octaves, and its cycles a second. `wheel` adds to it.
+    # A slow wave on k, in octaves, its cycles a second, its shape, and its length in beats or 0. The
+    # wheel adds to it.
     sway: f64,
     sway_hz: f64,
+    sway_shape: i32,
+    sway_beats: f64,
     sway_at: f64,
-    wheel: f64,
+    sway_now: f64,
+    sway_step: f64,
+    # A wave on the pitch, in semitones, and its cycles a second.
+    vibrato: f64,
+    vibrato_hz: f64,
+    vibrato_at: f64,
+    # The host's tempo and place in beats.
+    bpm: f64,
+    beats: f64,
+    plays: bool,
+    routes: array<Route, 4>,
+    # The envelope that routes can use, in seconds.
+    rise: f64,
+    fall: f64,
+    heat: f64,
+    # How far the voices stand apart, the filter from 0 to 1, where 1 is open, and its resonance.
+    spread: f64,
+    cut: f64,
+    peak: f64,
+    # A bend to how hard keys feel, from -1 to 1.
+    touch: f64,
+    scale: i32,
+    root: i32,
+    legato: bool,
+    chance: i64,
+    after: ptr<Room>,
     pluck: f64,
     attack: f64,
     # Damping while a note is held and after, each second.
@@ -71,8 +153,6 @@ export struct Well {
     level: f64,
     mono: bool,
     mono_was: bool,
-    # In semitones.
-    bend: f64,
     # A particle held by hand: how far out from 0 to 1, or -1, the voice it has, and the last note.
     hand: f64,
     hand_voice: i32,
@@ -90,7 +170,9 @@ export struct Well {
 export function well_new() -> ptr<Well> {
     let w: ptr<Well> = calloc(1, sizeof<Well>()) as ptr<Well>
     w.v = calloc(VOICES as i64, sizeof<Voice>()) as ptr<Voice>
-    w.down = calloc(128, 4) as ptr<i32>
+    w.m = notes_new()
+    w.after = room_new()
+    w.down = calloc(2048, 4) as ptr<i32>
     w.room = calloc(64 * 6, 8) as ptr<f64>
     w.rate = 48000.0
     w.k = 2.0
@@ -102,36 +184,60 @@ export function well_new() -> ptr<Well> {
     w.drive = 0.4
     w.level = 1.0
     w.last = 60
-    well_reset(w)
+    w.voices = 8
+    w.vibrato_hz = 5.0
+    w.rise = 0.0
+    w.fall = 0.5
+    w.cut = 1.0
+    w.bpm = 120.0
+    w.chance = 20250
+    for i in 0 to ROUTES {
+        w.routes[i] = Route { source: 0, target: 0, amount: 0.0 }
+    }
+    well_rate(w, 48000.0)
     return w
 }
 
+# A new sample rate, while no sound is being made. It starts again from silence.
+export function well_rate(w: ptr<Well>, rate: f64) -> void {
+    w.rate = rate
+    room_rate(w.after, rate)
+    well_reset(w)
+}
+
 export function well_free(w: ptr<Well>) -> void {
+    notes_free(w.m)
+    room_free(w.after)
     free(w.v as ptr<void>)
     free(w.down as ptr<void>)
     free(w.room as ptr<void>)
     free(w as ptr<void>)
 }
 
-function quiet(v: ptr<Voice>) -> void {
+export function quiet(v: ptr<Voice>) -> void {
     v.on = false
     v.held = false
-    v.a = Particle { x: 0.0, u: 0.0, e: 0.0, aim: -1.0, push: 0.0, next_x: 0.0, next_u: 0.0 }
+    v.kept = false
+    v.a = Particle { x: 0.0, u: 0.0, e: 0.0, aim: -1.0, push: 0.0, next_x: 0.0, next_u: 0.0, warm: 0.0, seed: 12345 }
     v.twin = v.a
+    v.twin.seed = 54321
 }
 
 export function well_reset(w: ptr<Well>) -> void {
     for i in 0 to VOICES {
         quiet(&w.v[i])
     }
-    for n in 0 to 128 {
+    for n in 0 to 2048 {
         w.down[n] = 0
     }
+    notes_reset(w.m)
+    room_clear(w.after)
     w.count = 0
     w.pedal = false
-    w.bend = 0.0
-    w.wheel = 0.0
+    w.soft = 0.0
     w.sway_at = 0.0
+    w.sway_now = 0.0
+    w.vibrato_at = 0.0
     w.hand = -1.0
     w.hand_voice = -1
     w.mono_was = w.mono
@@ -141,15 +247,16 @@ export function well_reset(w: ptr<Well>) -> void {
     w.mean[1] = 0.0
 }
 
-function choose(w: ptr<Well>, note: i32) -> i32 {
+function choose(w: ptr<Well>, ch: i32, note: i32) -> i32 {
     if w.mono {
         return 0
     }
     let mut best: i32 = 0
     let mut low: f64 = 1000.0
-    for i in 0 to VOICES {
+    for i in 0 to w.voices {
         let v: ptr<Voice> = &w.v[i]
-        if v.on and v.note == note {
+        # A note that was detached rings on beside a new one of its number.
+        if v.on and v.note == note and v.channel == ch and not (v.loose and master_of(w.m, ch) < 0) {
             return i
         }
         let mut worth: f64 = -1.0
@@ -170,103 +277,296 @@ function aim_at(p: ptr<Particle>, speed: f64, from: f64, time: f64) -> void {
     p.push = (if off > 0.01 { off } else { 0.01 }) / time
 }
 
+# The pitch a voice is at home at, in semitones.
+export function home(w: ptr<Well>, v: ptr<Voice>) -> f64 {
+    if v.fixed >= 0.0 {
+        return v.fixed
+    }
+    let table: f64 = note_pitch(w.m, v.channel, v.note)
+    return if table >= 0.0 { table } else { scale_pitch(w.scale, w.root, v.note) }
+}
+
+# Gives a voice a note: which it is, and that nothing has been said about it yet.
+function name_voice(w: ptr<Well>, v: ptr<Voice>, id: i32, ch: i32, note: i32, pitch: f64, offset: f64) -> void {
+    v.id = id
+    v.channel = ch
+    v.note = note
+    v.fixed = pitch
+    v.offset = offset
+    v.told = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    v.loose = false
+    v.held = true
+    v.kept = false
+    w.last = note
+}
+
 # Gives a voice a pluck. The particle gains its speed over the attack and starts from where it is, so
 # a note struck again does not click.
-function strike(w: ptr<Well>, note: i32, speed: f64) -> i32 {
-    let i: i32 = choose(w, note)
+function strike(w: ptr<Well>, id: i32, ch: i32, note: i32, speed: f64, pitch: f64, offset: f64) -> i32 {
+    let i: i32 = choose(w, ch, note)
     let v: ptr<Voice> = &w.v[i]
     let was: bool = v.on
     if not was {
         quiet(v)
         v.fade = 1.0
+        v.own_ears = false
+        v.lean = 0.0
+        v.warm = 0.0
+        v.cut = -1.0
+        v.gain_l = -1.0
+        v.filter = [0.0; 4]
     }
+    name_voice(w, v, id, ch, note, pitch, offset)
     if not (was and w.mono and w.glide > 0.0) {
-        v.at = note as f64
+        v.at = home(w, v)
     }
+    # What the player does already is there from the first sample.
+    v.bend = note_bend(w.m, ch, note)
+    v.press = -1.0
+    v.env = if w.rise > 0.0 { 0.0 } else { 1.0 }
+    v.rises = w.rise > 0.0
+    v.lift = 0.0
+    w.chance = (w.chance * 1103515245 + 12345) & 2147483647
+    v.luck = (w.chance as f64) / 1073741824.0 - 1.0
     let from: f64 = if was { pow(v.a.e, 0.5) } else { 0.0 }
     aim_at(&v.a, speed, from, w.attack)
     aim_at(&v.twin, speed, from, w.attack)
     v.struck = speed
     v.on = true
-    v.held = true
-    v.note = note
-    w.last = note
     return i
 }
 
 # A change between mono and poly lets go of what sounds. It comes before a note of the same moment.
-function follow_mode(w: ptr<Well>) -> void {
+export function well_follow(w: ptr<Well>) -> void {
     if w.mono != w.mono_was {
         w.mono_was = w.mono
         well_all_up(w)
     }
-}
-
-# A key goes down with a velocity from 0 to 1.
-export function well_strike(w: ptr<Well>, note: i32, vel: f64) -> void {
-    follow_mode(w)
-    w.count = w.count + 1
-    w.down[note] = w.count
-    if vel * w.pluck > 0.0 {
-        let _i: i32 = strike(w, note, vel * w.pluck)
-    }
-}
-
-# In mono the latest key still down takes over, with no new pluck.
-function let_go(w: ptr<Well>, note: i32) -> void {
-    if w.mono {
-        let mut last: i32 = -1
-        for n in 0 to 128 {
-            if w.down[n] > 0 and (last < 0 or w.down[n] > w.down[last]) {
-                last = n
-            }
-        }
-        if last >= 0 {
-            if w.v[0].note == note {
-                w.v[0].note = last
-            }
-            return
-        }
-    }
-    for i in 0 to VOICES {
-        if w.v[i].note == note {
+    # With fewer voices, those that are left over end.
+    for i in w.voices to VOICES {
+        if w.v[i].on and w.v[i].held {
             drop_voice(&w.v[i])
         }
     }
 }
 
+# A key goes down with a velocity from 0 to 1. `pitch` is one the note names, in semitones, or -1.
+export function well_on(w: ptr<Well>, id: i32, ch: i32, note: i32, vel: f64, pitch: f64, offset: f64) -> void {
+    well_follow(w)
+    w.count = w.count + 1
+    let others: bool = w.mono and w.legato and w.v[0].on and w.v[0].held
+    w.down[ch * 128 + note] = w.count
+    if others {
+        # The particle goes on as it is, to another note.
+        name_voice(w, &w.v[0], id, ch, note, pitch, offset)
+        return
+    }
+    let felt: f64 = if w.touch == 0.0 { vel } else { pow(vel, pow(2.0, -1.5 * w.touch)) }
+    let speed: f64 = felt * w.pluck * (1.0 - 0.4 * w.soft)
+    if speed > 0.0 {
+        let i: i32 = strike(w, id, ch, note, speed, pitch, offset)
+        w.v[i].vel = felt
+    } elif bowed(w) {
+        # With no pluck at all, pressure alone can start it.
+        let i: i32 = strike(w, id, ch, note, 0.001, pitch, offset)
+        w.v[i].struck = 0.5
+        w.v[i].vel = felt
+    }
+}
+
+function bowed(w: ptr<Well>) -> bool {
+    for i in 0 to ROUTES {
+        if w.routes[i].source > 0 and w.routes[i].target == INTO_BOW and w.routes[i].amount > 0.0 {
+            return true
+        }
+    }
+    return false
+}
+
+export function well_strike(w: ptr<Well>, note: i32, vel: f64) -> void {
+    well_on(w, -1, 0, note, vel, -1.0, 0.0)
+}
+
 function drop_voice(v: ptr<Voice>) -> void {
     v.held = false
+    v.kept = false
     v.a.aim = -1.0
     v.twin.aim = -1.0
 }
 
+# From now on a voice keeps what its own note's controls say.
+function let_loose(w: ptr<Well>, v: ptr<Voice>) -> void {
+    if not v.loose {
+        v.last_bend = note_bend(w.m, v.channel, v.note)
+        v.last_press = note_press(w.m, v.channel, v.note)
+        v.last_slide = note_slide(w.m, v.channel, v.note)
+        v.last_gain = note_gain(w.m, v.channel, v.note)
+        v.last_pan = note_pan(w.m, v.channel, v.note)
+        v.loose = true
+    }
+}
+
+# In mono the latest key still down takes over, with no new pluck.
+function let_go(w: ptr<Well>, i: i32) -> void {
+    let v: ptr<Voice> = &w.v[i]
+    if w.mono and i == 0 {
+        let mut last: i32 = -1
+        for n in 0 to 2048 {
+            if w.down[n] > 0 and (last < 0 or w.down[n] > w.down[last]) {
+                last = n
+            }
+        }
+        if last >= 0 {
+            if last != v.channel * 128 + v.note {
+                name_voice(w, v, -1, last / 128, last % 128, -1.0, 0.0)
+            }
+            return
+        }
+    }
+    drop_voice(v)
+}
+
+# Whether the key of a voice is down. One that a hand holds has no key.
+function key_is_down(w: ptr<Well>, v: ptr<Voice>) -> bool {
+    if v.channel < 0 {
+        return false
+    }
+    return w.down[v.channel * 128 + v.note] > 0
+}
+
+function key_up(w: ptr<Well>, v: ptr<Voice>) -> void {
+    if v.channel >= 0 {
+        w.down[v.channel * 128 + v.note] = 0
+    }
+}
+
+# Whether a message about a note means this voice. -1 stands for any.
+function meant(v: ptr<Voice>, id: i32, ch: i32, note: i32) -> bool {
+    if not v.on or (note >= 0 and v.note != note) or (ch >= 0 and v.channel != ch) {
+        return false
+    }
+    return id < 0 or v.id < 0 or v.id == id
+}
+
+# A key goes up, with a speed from 0 to 1.
+export function well_off(w: ptr<Well>, id: i32, ch: i32, note: i32, lift: f64) -> void {
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &w.v[i]
+        if i != w.hand_voice and meant(v, id, ch, note) and v.held {
+            key_up(w, v)
+            v.lift = lift
+            # MPE: a note follows its channel until its key goes up, though a pedal may hold it.
+            if master_of(w.m, v.channel) >= 0 {
+                let_loose(w, v)
+            }
+            if not w.pedal and not v.kept {
+                let_go(w, i)
+            }
+        }
+    }
+    # In mono a key can be down without a voice of its own.
+    if ch >= 0 and note >= 0 {
+        w.down[ch * 128 + note] = 0
+    }
+}
+
 export function well_release(w: ptr<Well>, note: i32) -> void {
-    w.down[note] = 0
-    if not w.pedal {
-        let_go(w, note)
+    well_off(w, -1, 0, note, 0.5)
+}
+
+function let_go_all(w: ptr<Well>) -> void {
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &w.v[i]
+        if v.on and v.held and not v.kept and i != w.hand_voice and not key_is_down(w, v) {
+            let_go(w, i)
+        }
     }
 }
 
 export function well_pedal(w: ptr<Well>, on: bool) -> void {
     w.pedal = on
     if not on {
-        for i in 0 to VOICES {
-            let v: ptr<Voice> = &w.v[i]
-            if v.on and w.down[v.note] == 0 {
-                let_go(w, v.note)
-            }
-        }
+        let_go_all(w)
+    }
+}
+
+# The middle pedal holds the notes that are down when it goes down.
+export function well_sostenuto(w: ptr<Well>, on: bool) -> void {
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &w.v[i]
+        v.kept = on and v.on and v.held and key_is_down(w, v)
+    }
+    if not on and not w.pedal {
+        let_go_all(w)
     }
 }
 
 export function well_all_up(w: ptr<Well>) -> void {
+    channel_up(w, -1)
+}
+
+function channel_up(w: ptr<Well>, ch: i32) -> void {
     w.pedal = false
-    for n in 0 to 128 {
-        w.down[n] = 0
+    for c in 0 to 16 {
+        if governs(w.m, ch, c) {
+            for n in 0 to 128 {
+                w.down[c * 128 + n] = 0
+            }
+        }
     }
     for i in 0 to VOICES {
-        drop_voice(&w.v[i])
+        if governs(w.m, ch, w.v[i].channel) {
+            drop_voice(&w.v[i])
+        }
+    }
+}
+
+# Carries out what the notes said.
+export function well_hear(w: ptr<Well>, s: Said) -> void {
+    if s.what == SAID_ON {
+        well_on(w, -1, s.channel, s.note, s.value, s.pitch, 0.0)
+    } elif s.what == SAID_OFF {
+        well_off(w, -1, s.channel, s.note, s.value)
+    } elif s.what == SAID_PEDAL {
+        well_pedal(w, s.value >= 0.5)
+    } elif s.what == SAID_SOSTENUTO {
+        well_sostenuto(w, s.value >= 0.5)
+    } elif s.what == SAID_SOFT {
+        w.soft = s.value
+    } elif s.what == SAID_ALL_UP {
+        channel_up(w, s.channel)
+    } elif s.what == SAID_SILENCE {
+        for i in 0 to VOICES {
+            if governs(w.m, s.channel, w.v[i].channel) {
+                quiet(&w.v[i])
+            }
+        }
+        channel_up(w, s.channel)
+        room_clear(w.after)
+    } elif s.what == SAID_DETACH {
+        for i in 0 to VOICES {
+            if meant(&w.v[i], -1, s.channel, s.note) {
+                let_loose(w, &w.v[i])
+            }
+        }
+        if s.value > 0.0 {
+            notes_settle(w.m, s.channel, s.note)
+        }
+    }
+}
+
+# What a host says about notes that sound. -1 stands for any id, channel or note.
+export function well_feel(w: ptr<Well>, id: i32, ch: i32, note: i32, what: i32, value: f64) -> void {
+    for i in 0 to VOICES {
+        let v: ptr<Voice> = &w.v[i]
+        if meant(v, id, ch, note) {
+            if what == FEEL_CHOKE {
+                key_up(w, v)
+                quiet(v)
+            } elif what >= 0 and what < 7 {
+                v.told[what] = value
+            }
+        }
     }
 }
 
@@ -282,7 +582,8 @@ export function well_hand(w: ptr<Well>, far: f64) -> void {
         return
     }
     if w.hand < 0.0 {
-        w.hand_voice = strike(w, w.last, far)
+        w.hand_voice = strike(w, -1, -1, w.last, far, -1.0, 0.0)
+        w.v[w.hand_voice].vel = 0.5
         # The pitch is right half way out, so a pull is heard as a change of pitch.
         w.v[w.hand_voice].struck = 0.5
     } elif far != w.hand and w.hand_voice >= 0 {
@@ -291,138 +592,4 @@ export function well_hand(w: ptr<Well>, far: f64) -> void {
         aim_at(&v.twin, far, pow(v.twin.e, 0.5), 0.02)
     }
     w.hand = far
-}
-
-# The pitch the well of a voice is tuned to, before the particle's own pace.
-function tuned(w: ptr<Well>, v: ptr<Voice>, k: f64) -> f64 {
-    let note: f64 = 440.0 * pow(2.0, (v.at - 69.0 + w.bend) / 12.0)
-    let s: f64 = v.struck * v.struck
-    let e: f64 = if v.a.e > 0.000001 { v.a.e } else { 0.000001 }
-    return note * pow(pace(k, s), -w.tune) * pow(e / s, (0.5 - 1.0 / k) * (w.drift - 1.0))
-}
-
-# Adds a voice to the two ears. `d` holds the directions at the start and what they move by.
-function voice_add(w: ptr<Well>, v: ptr<Voice>, d: ptr<f64>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
-    let k: f64 = w.k_now
-    let time: f64 = (frames as f64) / w.rate
-    let goal: f64 = v.note as f64
-    v.at = if w.mono and w.glide > 0.0 { v.at + (goal - v.at) * (1.0 - exp(-4.0 * time / w.glide)) } else { goal }
-    let _e: f64 = weigh(&v.a, k)
-    let base: f64 = tuned(w, v, k)
-    v.hz = base * pace(k, v.a.e)
-    let mut want: f64 = (0.3 - v.hz / w.rate) * 10.0
-    if want > 1.0 {
-        want = 1.0
-    }
-    if v.a.aim < 0.0 and (reach(k, v.a.e) < 0.0001 or (v.hz < 10.0 and not v.held)) {
-        want = 0.0
-    }
-    if want < 0.0 {
-        want = 0.0
-    }
-    if want == 0.0 and v.fade < 0.0001 {
-        quiet(v)
-        return
-    }
-    let one: f64 = 1.0 / (frames as f64)
-    let lean_step: f64 = (w.lean_now - w.lean_was) * one
-    let friction: f64 = if v.held { w.held } else { w.release }
-    let x: ptr<f64> = &w.room[128]
-    let u: ptr<f64> = &w.room[192]
-    let near: f64 = 1.0 - exp(-200.0 / w.rate)
-    # The twin comes in over the first tenth of its dial, one to each ear.
-    let two: bool = w.twin > 0.0 or w.twin_was > 0.0
-    let apart: f64 = w.twin / 1200.0 * 0.5
-    let mut g: f64 = if w.twin_was < 3.0 { w.twin_was / 3.0 } else { 1.0 }
-    let g_step: f64 = ((if w.twin < 3.0 { w.twin / 3.0 } else { 1.0 }) - g) * one
-    particle_run(&v.a, k, w.lean_was, lean_step, if two { base * pow(2.0, -apart) } else { base }, friction, w.rate, x, u, frames)
-    let x2: ptr<f64> = &w.room[256]
-    let u2: ptr<f64> = &w.room[320]
-    if two {
-        let _f: f64 = weigh(&v.twin, k)
-        particle_run(&v.twin, k, w.lean_was, lean_step, base * pow(2.0, apart), friction, w.rate, x2, u2, frames)
-    } else {
-        v.twin = v.a
-    }
-    for i in 0 to frames {
-        let t: f64 = i as f64
-        let lx: f64 = d[0] + d[4] * t
-        let lu: f64 = d[1] + d[5] * t
-        let rx: f64 = d[2] + d[6] * t
-        let ru: f64 = d[3] + d[7] * t
-        v.fade = v.fade + (want - v.fade) * near
-        let mut l: f64 = x[i] * lx + u[i] * lu
-        let mut r: f64 = x[i] * rx + u[i] * ru
-        if two {
-            let l2: f64 = x2[i] * lx + u2[i] * lu
-            let r2: f64 = x2[i] * rx + u2[i] * ru
-            l = l * (1.0 - 0.15 * g) + l2 * 0.4 * g
-            r = r * (1.0 - 0.6 * g) + r2 * 0.85 * g
-            g = g + g_step
-        }
-        left[i] = left[i] + l * v.fade
-        right[i] = right[i] + r * v.fade
-    }
-}
-
-# Makes up to 64 samples for each ear.
-export function well_render(w: ptr<Well>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
-    follow_mode(w)
-    let one: f64 = 1.0 / (frames as f64)
-    w.sway_at = w.sway_at + w.sway_hz * (frames as f64) / w.rate
-    if w.sway_at >= 1.0 {
-        w.sway_at = w.sway_at - 1.0
-    }
-    let sway: f64 = w.sway + w.wheel
-    w.k_now = if sway > 0.0 { w.k * pow(2.0, sway * sin(4.0 * QUARTER * w.sway_at)) } else { w.k }
-    if w.k_now < 1.0 {
-        w.k_now = 1.0
-    }
-    if w.k_now > 8.0 {
-        w.k_now = 8.0
-    }
-    # The directions of the ears, the gains, and their way there from the last block.
-    let mut a: f64 = (w.tone - 0.5 * w.width) * QUARTER
-    let mut b: f64 = (w.tone + 0.5 * w.width) * QUARTER
-    let mut to_now: array<f64, 6> = [cos(a), sin(a), cos(b), sin(b), w.drive, w.level]
-    if w.fresh {
-        w.fresh = false
-        w.now = to_now
-        w.twin_was = w.twin
-        w.lean_was = w.lean
-    }
-    w.lean_now = w.lean_was + (w.lean - w.lean_was) * (1.0 - exp(-60.0 * (frames as f64) / w.rate))
-    let mut d: array<f64, 8> = [0.0; 8]
-    for i in 0 to 4 {
-        d[i] = w.now[i]
-        d[4 + i] = (to_now[i] - w.now[i]) * one
-    }
-    for i in 0 to frames {
-        left[i] = 0.0
-        right[i] = 0.0
-    }
-    let mut any: bool = false
-    for i in 0 to VOICES {
-        if w.v[i].on {
-            any = true
-            voice_add(w, &w.v[i], &d[0], left, right, frames)
-        }
-    }
-    let settle: f64 = 1.0 - exp(-31.0 / w.rate)
-    for i in 0 to frames {
-        let f: f64 = ((i + 1) as f64) * one
-        let drive: f64 = w.now[4] + (w.drive - w.now[4]) * f
-        let level: f64 = w.now[5] + (w.level - w.now[5]) * f
-        w.mean[0] = w.mean[0] + (left[i] - w.mean[0]) * settle
-        w.mean[1] = w.mean[1] + (right[i] - w.mean[1]) * settle
-        left[i] = tanh((left[i] - w.mean[0]) * drive) * level
-        right[i] = tanh((right[i] - w.mean[1]) * drive) * level
-    }
-    if not any and fabs(w.mean[0]) < 0.000001 and fabs(w.mean[1]) < 0.000001 {
-        w.mean[0] = 0.0
-        w.mean[1] = 0.0
-    }
-    w.now = to_now
-    w.twin_was = w.twin
-    w.lean_was = w.lean_now
 }

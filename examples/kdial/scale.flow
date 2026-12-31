@@ -1,0 +1,34 @@
+# The twelve notes in other tunings, each in cents above the root. A stays at 440 Hz.
+
+export const SCALES: i32 = 6
+
+export function scale_name(i: i32) -> string {
+    let names: array<string, 6> = ["Equal", "Just", "Pythagorean", "Meantone", "Werckmeister", "Young"]
+    return names[i]
+}
+
+export function root_name(i: i32) -> string {
+    let names: array<string, 12> = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    return names[i]
+}
+
+# How far a step of a scale is from its place in the equal one, in cents.
+function step_off(scale: i32, step: i32) -> f64 {
+    let c: array<f64, 60> = [
+        0.0, 111.73, 203.91, 315.64, 386.31, 498.04, 590.22, 701.96, 813.69, 884.36, 1017.6, 1088.27,
+        0.0, 113.69, 203.91, 294.13, 407.82, 498.04, 611.73, 701.96, 815.64, 905.87, 996.09, 1109.78,
+        0.0, 76.05, 193.16, 310.26, 386.31, 503.42, 579.47, 696.58, 772.63, 889.74, 1006.84, 1082.89,
+        0.0, 90.22, 192.18, 294.13, 390.22, 498.04, 588.27, 696.09, 792.18, 888.27, 996.09, 1092.18,
+        0.0, 90.22, 196.09, 294.13, 392.18, 498.04, 588.27, 698.04, 792.18, 894.13, 996.09, 1090.22
+    ]
+    return c[(scale - 1) * 12 + step] - 100.0 * (step as f64)
+}
+
+# The pitch of a key in semitones, where 69 is 440 Hz.
+export function scale_pitch(scale: i32, root: i32, note: i32) -> f64 {
+    let equal: f64 = note as f64
+    if scale <= 0 or scale >= SCALES {
+        return equal
+    }
+    return equal + (step_off(scale, (note - root + 24) % 12) - step_off(scale, (69 - root) % 12)) / 100.0
+}

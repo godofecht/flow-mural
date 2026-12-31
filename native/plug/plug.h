@@ -9,11 +9,12 @@
 #include <stdint.h>
 
 /* 0 id, 1 name, 2 maker, 3 version, 4 and 5 the four letter codes of the plugin and the maker,
- * 6 a line about it, 7 "side" if it listens to a side input. */
+ * 6 a line about it, 7 words for what it can do: "side" if it listens to a side input and "expression"
+ * if each note can bend, press and slide on its own. */
 const char* plug_info(int32_t what);
 int32_t plug_param_count(void);
 const char* plug_param_name(int32_t i);
-/* The least, the most, the start value, and 1 for a switch. */
+/* The least, the most, the start value, and 1 for a switch or 2 for whole numbers. */
 void plug_param_range(int32_t i, double* out);
 void plug_param_text(int32_t i, double value, uint8_t* out, int32_t size);
 double plug_param_parse(int32_t i, const char* text);
@@ -28,9 +29,17 @@ void plug_rate(void* p, double rate);
 int32_t plug_tail(void* p);
 
 /* On the sound thread. No memory may be asked for here. */
-void plug_note(void* p, int32_t note, double velocity); /* velocity 0 lets go */
-void plug_bend(void* p, double amount);                 /* -1 to 1 */
-void plug_control(void* p, int32_t number, int32_t value);
+/* Notes as CLAP and VST3 send them. `id` is the host's number for the note. An id, a channel or a note
+ * of -1 stands for any. `offset` is in semitones. */
+void plug_on(void* p, int32_t id, int32_t channel, int32_t note, double velocity, double offset);
+void plug_off(void* p, int32_t id, int32_t channel, int32_t note, double velocity);
+/* About notes that sound: 0 volume as a gain, 1 place from -1 to 1, 2 tuning in semitones, 3 vibrato,
+ * 4 expression, 5 slide from -1 to 1, 6 pressure, and 7 to end at once. */
+void plug_feel(void* p, int32_t id, int32_t channel, int32_t note, int32_t what, double value);
+/* MIDI 1.0 and 2.0 as the two words of a Universal MIDI Packet, for mural.notes. */
+void plug_midi(void* p, int64_t first, int64_t second);
+/* The tempo, or 0 when the host has none, and the place in quarter notes while the song plays. */
+void plug_time(void* p, double bpm, double beats, int32_t playing);
 void plug_render(void* p, float* left, float* right, float* side_left, float* side_right, int32_t frames);
 
 /* A state is a list of numbers. Loading may be given a shorter one, which an older version saved, and

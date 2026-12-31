@@ -68,7 +68,7 @@ static double within(uint32_t i, double v) {
     plug_param_range((int32_t)i, r);
     if (!(v >= r[0])) return r[0];
     if (v > r[1]) return r[1];
-    return r[3] != 0.0 ? (v >= 0.5 ? 1.0 : 0.0) : v;
+    return r[3] == 1.0 ? (v >= 0.5 ? 1.0 : 0.0) : r[3] == 2.0 ? floor(v + 0.5) : v;
 }
 
 uint32_t cplug_getParameterFlags(void* p, uint32_t i) {
@@ -76,7 +76,7 @@ uint32_t cplug_getParameterFlags(void* p, uint32_t i) {
     if (!known(i)) return 0;
     double r[4];
     plug_param_range((int32_t)i, r);
-    return CPLUG_FLAG_PARAMETER_IS_AUTOMATABLE | (r[3] != 0.0 ? CPLUG_FLAG_PARAMETER_IS_BOOL : 0);
+    return CPLUG_FLAG_PARAMETER_IS_AUTOMATABLE | (r[3] == 1.0 ? CPLUG_FLAG_PARAMETER_IS_BOOL : r[3] == 2.0 ? CPLUG_FLAG_PARAMETER_IS_INTEGER : 0);
 }
 
 void cplug_getParameterRange(void* p, uint32_t i, double* least, double* most) {
@@ -169,29 +169,6 @@ void cplug_loadState(void* p, const void* ctx, cplug_readProc read) { cplug_load
 
 /* ---- sound ---- */
 
-static void midi(void* plug, int status, int a, int b) {
-    switch (status & 0xF0) {
-    case 0x90: plug_note(plug, a, b / 127.0); break;
-    case 0x80: plug_note(plug, a, 0.0); break;
-    case 0xB0: plug_control(plug, a, b); break;
-    case 0xE0: plug_bend(plug, fmax(-1.0, ((a | (b << 7)) - 8192) / 8191.0)); break;
-    default: break;
-    }
-}
-
-/* A Universal MIDI Packet: type 2 holds MIDI 1.0, type 4 holds MIDI 2.0. */
-static void packet(void* plug, const uint32_t* w) {
-    int type = (int)(w[0] >> 28), status = (int)(w[0] >> 16) & 0xF0, a = (int)(w[0] >> 8) & 0x7F;
-    if (type == 2) {
-        midi(plug, status, a, (int)w[0] & 0x7F);
-    } else if (type == 4) {
-        if (status == 0x90) plug_note(plug, a, fmax((w[1] >> 16) / 65535.0, 1.0 / 127.0));
-        else if (status == 0x80) plug_note(plug, a, 0.0);
-        else if (status == 0xB0) plug_control(plug, a, (int)(w[1] >> 25));
-        else if (status == 0xE0) plug_bend(plug, ((double)w[1] - 2147483648.0) / 2147483648.0);
-    }
-}
-
 void cplug_process(void* p, CplugProcessContext* ctx) {
     Instance* in = p;
     void* plug = in->plug;
@@ -199,6 +176,8 @@ void cplug_process(void* p, CplugProcessContext* ctx) {
         ctx->enqueueEvent(ctx, &in->edits[atomic_load(&in->tail) % QUEUE], 0);
         atomic_fetch_add(&in->tail, 1);
     }
+    bool plays = (ctx->flags & CPLUG_FLAG_TRANSPORT_IS_PLAYING) && (ctx->flags & CPLUG_FLAG_TRANSPORT_HAS_PLAYHEAD_BEATS);
+    plug_time(plug, ctx->flags & CPLUG_FLAG_TRANSPORT_HAS_BPM ? ctx->bpm : 0.0, ctx->playheadBeats, plays);
     float** out = ctx->getAudioOutput(ctx, 0);
     float** side = CPLUG_NUM_INPUT_BUSSES ? ctx->getAudioInput(ctx, 0) : NULL;
     float* side_l = side ? side[0] : NULL;
@@ -207,17 +186,31 @@ void cplug_process(void* p, CplugProcessContext* ctx) {
     uint32_t at = 0;
     while (ctx->dequeueEvent(ctx, &e, at)) {
         switch (e.type) {
-        case CPLUG_EVENT_PROCESS_AUDIO:
-            if (out && out[0] && out[1])
-                plug_render(plug, out[0] + at, out[1] + at, side_l ? side_l + at : NULL, side_r ? side_r + at : NULL,
-                            (int32_t)(e.processAudio.endFrame - at));
-            at = e.processAudio.endFrame;
+        case CPLUG_EVENT_PROCESS_AUDIO: {
+            uint32_t end = e.processAudio.endFrame < ctx->numFrames ? e.processAudio.endFrame : ctx->numFrames;
+            if (out && out[0] && out[1] && end > at)
+                plug_render(plug, out[0] + at, out[1] + at, side_l ? side_l + at : NULL, side_r ? side_r + at : NULL, (int32_t)(end - at));
+            if (end > at) at = end;
             break;
+        }
         case CPLUG_EVENT_PARAM_CHANGE_UPDATE: cplug_setParameterValue(p, e.parameter.idx, e.parameter.value); break;
-        case CPLUG_EVENT_NOTE_ON: plug_note(plug, e.note.key, e.note.velocity > 0 ? e.note.velocity : 1.0 / 127.0); break;
-        case CPLUG_EVENT_NOTE_OFF: plug_note(plug, e.note.key, 0.0); break;
-        case CPLUG_EVENT_MIDI: midi(plug, e.midi.status, e.midi.data1, e.midi.data2); break;
-        case CPLUG_EVENT_UMP: packet(plug, e.ump.words); break;
+        case CPLUG_EVENT_NOTE_ON:
+            /* A velocity of 0 is still a note in CLAP and VST3. */
+            plug_on(plug, e.note.noteId, e.note.channel & 15, e.note.key & 127, e.note.velocity > 0 ? e.note.velocity : 1.0 / 127.0, e.note.tuningCents / 100.0);
+            break;
+        case CPLUG_EVENT_NOTE_OFF: plug_off(plug, e.note.noteId, e.note.channel, e.note.key, e.note.velocity); break;
+        case CPLUG_EVENT_NOTE_EXPRESSION: {
+            int what = e.expression.what;
+            double v = e.expression.value;
+            if (!isfinite(v)) break;
+            if (what == 1 || what == 5) v = 2.0 * v - 1.0; /* these have a middle */
+            plug_feel(plug, e.expression.noteId, e.expression.channel, e.expression.key, what, v);
+            break;
+        }
+        case CPLUG_EVENT_MIDI:
+            plug_midi(plug, 0x20000000 | (int64_t)e.midi.status << 16 | (e.midi.data1 & 127) << 8 | (e.midi.data2 & 127), 0);
+            break;
+        case CPLUG_EVENT_UMP: plug_midi(plug, e.ump.words[0], e.ump.words[1]); break;
         default: break;
         }
     }

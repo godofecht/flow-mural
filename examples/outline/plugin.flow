@@ -5,6 +5,7 @@
 # the same with the editor open, closed, or in an offline render.
 
 import mural.sketch { Sketch }
+import mural.notes { Notes, Said, notes_new, notes_free, notes_reset, notes_take, MPE_OFF, SAID_ON, SAID_OFF, SAID_PEDAL, SAID_ALL_UP, SAID_SILENCE }
 import .shape { Shape, PULLS }
 import .waves { Waves, waves_new, waves_free, waves_make, waves_step, waves_trace, STEPS }
 import .synth { Synth, synth_new, synth_free, synth_reset, synth_note, synth_render }
@@ -55,6 +56,7 @@ struct Outline {
     since: i32,
     set_time: f64,
     bend: f64,
+    midi: ptr<Notes>,
     # Notes that are down, and whether the pedal holds the ones that were let go.
     down: ptr<u8>,
     pedal: bool,
@@ -83,7 +85,7 @@ struct Outline {
 
 @flow_api
 function plug_info(what: i32) -> string {
-    let words: array<string, 8> = ["mural.outline.plugin", "Outline", "Mural", "0.1.0", "Outl", "Murl", "An instrument whose shape is its sound", "side"]
+    let words: array<string, 8> = ["mural.outline.plugin", "Outline", "Mural", "0.1.1", "Outl", "Murl", "An instrument whose shape is its sound", "side"]
     if what < 0 or what > 7 {
         return ""
     }
@@ -212,6 +214,8 @@ function plug_new() -> ptr<Outline> {
     p.y = synth_new(p.w.pairs)
     p.buf = calloc((CHUNK * 2) as i64, 4) as ptr<f32>
     p.down = calloc(128, 1) as ptr<u8>
+    p.midi = notes_new()
+    p.midi.mode = MPE_OFF
     p.mouse = -1
     p.mouse_was = -1
     p.ear = calloc(LISTEN as i64, 4) as ptr<f32>
@@ -226,6 +230,7 @@ function plug_new() -> ptr<Outline> {
 @flow_api
 function plug_free(p: ptr<Outline>) -> void {
     synth_free(p.y)
+    notes_free(p.midi)
     waves_free(&p.w)
     waves_free(&p.seen_w)
     search_free(p.search)
@@ -265,6 +270,7 @@ function plug_rate(p: ptr<Outline>, rate: f64) -> void {
     p.step = 0
     p.since = 0
     p.bend = 0.0
+    notes_reset(p.midi)
     p.pedal = false
     p.mouse_was = -1
     for n in 0 to 128 {
@@ -303,11 +309,7 @@ function plug_set(p: ptr<Outline>, i: i32, v: f64) -> void {
 
 # ---- its sound ------------------------------------------------------------------------------------
 
-@flow_api
-function plug_note(p: ptr<Outline>, note: i32, vel: f64) -> void {
-    if note < 0 or note > 127 {
-        return
-    }
+function play_note(p: ptr<Outline>, note: i32, vel: f64) -> void {
     if vel > 0.0 {
         # A note that the pedal still holds is struck again.
         synth_note(p.y, note, 0.0)
@@ -321,14 +323,47 @@ function plug_note(p: ptr<Outline>, note: i32, vel: f64) -> void {
     }
 }
 
-# From -1 to 1. All the way is two semitones.
 @flow_api
-function plug_bend(p: ptr<Outline>, amount: f64) -> void {
-    p.bend = amount
+function plug_on(p: ptr<Outline>, _id: i32, _channel: i32, note: i32, vel: f64, _offset: f64) -> void {
+    play_note(p, note, vel)
 }
 
 @flow_api
-function plug_control(p: ptr<Outline>, number: i32, value: i32) -> void {
+function plug_off(p: ptr<Outline>, _id: i32, _channel: i32, note: i32, _vel: f64) -> void {
+    for n in 0 to 128 {
+        if n == note or (note < 0 and p.down[n] > 0) {
+            play_note(p, n, 0.0)
+        }
+    }
+}
+
+# Its notes have no expression of their own.
+@flow_api
+function plug_feel(_p: ptr<Outline>, _id: i32, _channel: i32, _note: i32, _what: i32, _value: f64) -> void {
+}
+
+@flow_api
+function plug_time(_p: ptr<Outline>, _bpm: f64, _beats: f64, _playing: i32) -> void {
+}
+
+@flow_api
+function plug_midi(p: ptr<Outline>, first: i64, second: i64) -> void {
+    let s: Said = notes_take(p.midi, first, second)
+    p.bend = p.midi.c[((first >> 16) & 15) as i32].bend
+    if s.what == SAID_ON {
+        play_note(p, s.note, s.value)
+    } elif s.what == SAID_OFF {
+        play_note(p, s.note, 0.0)
+    } elif s.what == SAID_PEDAL {
+        pedal_or_end(p, 64, if s.value >= 0.5 { 127 } else { 0 })
+    } elif s.what == SAID_ALL_UP {
+        pedal_or_end(p, 123, 0)
+    } elif s.what == SAID_SILENCE {
+        pedal_or_end(p, 120, 0)
+    }
+}
+
+function pedal_or_end(p: ptr<Outline>, number: i32, value: i32) -> void {
     if number == 64 {
         p.pedal = value >= 64
         if not p.pedal {
@@ -425,10 +460,10 @@ function plug_render(p: ptr<Outline>, left: ptr<f32>, right: ptr<f32>, side_l: p
         let mouse: i32 = p.mouse
         if mouse != p.mouse_was {
             if p.mouse_was >= 0 {
-                plug_note(p, p.mouse_was, 0.0)
+                play_note(p, p.mouse_was, 0.0)
             }
             if mouse >= 0 {
-                plug_note(p, mouse, 0.8)
+                play_note(p, mouse, 0.8)
             }
             p.mouse_was = mouse
         }

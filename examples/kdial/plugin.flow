@@ -6,18 +6,22 @@
 # here is for and on which thread it runs.
 
 import mural.sketch { Sketch }
-import .well { Well, well_new, well_free, well_reset, well_strike, well_release, well_pedal, well_all_up, well_hand, well_render }
-import .dials { D_K, D_PLUCK, D_HELD, D_RELEASE, D_DRIVE, D_LEVEL, D_MONO, D_LEAN, D_TONE, D_WIDTH, D_TUNE, D_DRIFT, D_SWAY, D_RATE, D_ATTACK, D_TWIN, D_GLIDE, DIALS, FIRST_DIALS, dial_name, dial_least, dial_most, dial_start, dial_before, dial_say, dial_read, damping, gain, attack_time, glide_time, sway_rate, sway_depth, twin_cents }
+import mural.notes { notes_take }
+import .well { Well, well_new, well_free, well_rate, well_on, well_off, well_hear, well_feel, well_hand, well_strike, well_release }
+import .render { well_render }
+import .route { Route, ROUTES }
+import .dials { D_K, D_PLUCK, D_HELD, D_RELEASE, D_DRIVE, D_LEVEL, D_MONO, D_LEAN, D_TONE, D_WIDTH, D_TUNE, D_DRIFT, D_SWAY, D_RATE, D_ATTACK, D_TWIN, D_GLIDE, D_MPE, D_BEND, D_NOTE_BEND, D_VOICES, D_LEGATO, D_SCALE, D_ROOT, D_HEAT, D_SPREAD, D_CUT, D_PEAK, D_RISE, D_FALL, D_SHAPE, D_SYNC, D_VIBRATO, D_VIB_RATE, D_ECHO, D_ECHO_TIME, D_ECHO_SYNC, D_ECHO_BACK, D_SPACE, D_SIZE, D_ROUTE, D_TOUCH, DIALS, FIRST_DIALS, SECOND_DIALS, dial_name, dial_least, dial_most, dial_start, dial_before, dial_without, dial_steps, dial_say, dial_read, damping, gain, attack_time, glide_time, sway_rate, sway_depth, twin_cents, sync_beats, rise_time, fall_time, echo_time, space_time, vibrato_rate }
 import .face { Face, face_new, face_draw, SCOPE, FACE_W, FACE_H }
 
 extern {
     function calloc(n: i64, size: i64) -> ptr<void>
     function free(p: ptr<void>) -> void
+    function log(x: f64) -> f64
 }
 
 const CHUNK: i32 = 64
-# The version of a saved state. Version 1 has the first seven dials.
-const VERSION: f64 = 2.0
+# The version of a saved state. Version 1 has the first seven dials and version 2 the first seventeen.
+const VERSION: f64 = 3.0
 
 struct KDial {
     value: ptr<f64>,
@@ -35,8 +39,8 @@ struct KDial {
 
 @flow_api
 function plug_info(what: i32) -> string {
-    let words: array<string, 7> = ["mural.kdial.plugin", "K-Dial", "Mural", "0.2.0", "KDia", "Murl", "A particle in a well, played as a sound"]
-    if what < 0 or what > 6 {
+    let words: array<string, 8> = ["mural.kdial.plugin", "K-Dial", "Mural", "0.3.0", "KDia", "Murl", "A particle in a well, played as a sound", "expression"]
+    if what < 0 or what > 7 {
         return ""
     }
     return words[what]
@@ -57,7 +61,7 @@ function plug_param_range(i: i32, out: ptr<f64>) -> void {
     out[0] = dial_least(i)
     out[1] = dial_most(i)
     out[2] = dial_start(i)
-    out[3] = if i == D_MONO { 1.0 } else { 0.0 }
+    out[3] = dial_steps(i) as f64
 }
 
 @flow_api
@@ -115,21 +119,58 @@ function follow_dials(p: ptr<KDial>) -> void {
     w.attack = attack_time(v[D_ATTACK])
     w.twin = twin_cents(v[D_TWIN])
     w.glide = glide_time(v[D_GLIDE])
+    w.m.mode = v[D_MPE] as i32
+    w.m.range = v[D_BEND]
+    w.m.note_range = v[D_NOTE_BEND]
+    w.voices = v[D_VOICES] as i32
+    w.legato = v[D_LEGATO] >= 0.5
+    w.scale = v[D_SCALE] as i32
+    w.root = v[D_ROOT] as i32
+    w.heat = v[D_HEAT] * v[D_HEAT]
+    w.spread = v[D_SPREAD]
+    w.cut = v[D_CUT]
+    w.peak = v[D_PEAK]
+    w.rise = rise_time(v[D_RISE])
+    w.fall = fall_time(v[D_FALL])
+    w.sway_shape = v[D_SHAPE] as i32
+    w.sway_beats = sync_beats(v[D_SYNC])
+    w.vibrato = v[D_VIBRATO]
+    w.vibrato_hz = vibrato_rate(v[D_VIB_RATE])
+    w.touch = v[D_TOUCH]
+    for i in 0 to ROUTES {
+        w.routes[i] = Route { source: v[D_ROUTE + i * 3] as i32, target: v[D_ROUTE + i * 3 + 1] as i32, amount: v[D_ROUTE + i * 3 + 2] }
+    }
+    let beats: f64 = sync_beats(v[D_ECHO_SYNC])
+    w.after.echo = v[D_ECHO]
+    w.after.echo_time = if beats > 0.0 { beats * 60.0 / w.bpm } else { echo_time(v[D_ECHO_TIME]) }
+    w.after.echo_back = 0.95 * v[D_ECHO_BACK]
+    w.after.space = v[D_SPACE]
+    w.after.space_time = space_time(v[D_SIZE])
 }
 
 # Called while no sound is being made. It starts again from silence.
 @flow_api
 function plug_rate(p: ptr<KDial>, rate: f64) -> void {
-    p.w.rate = rate
+    well_rate(p.w, rate)
     follow_dials(p)
-    well_reset(p.w)
     p.mouse_was = -1
 }
 
 # Samples until a full pluck has died away. A swing loses 2 / (k + 2) of the damping.
 @flow_api
 function plug_tail(p: ptr<KDial>) -> i32 {
-    let t: f64 = 9.3 * (p.value[D_K] + 2.0) / (2.0 * damping(D_RELEASE, p.value[D_RELEASE])) + 0.1
+    let mut t: f64 = 9.3 * (p.value[D_K] + 2.0) / (2.0 * damping(D_RELEASE, p.value[D_RELEASE])) + 0.1
+    if p.value[D_SPACE] > 0.0 {
+        t = t + space_time(p.value[D_SIZE])
+    }
+    if p.value[D_ECHO] > 0.0 {
+        # The echoes that are louder than a thousandth.
+        let back: f64 = 0.95 * p.value[D_ECHO_BACK]
+        t = t + 2.0 * (1.0 + (if back > 0.001 { -6.9 / log(back) } else { 0.0 }))
+    }
+    if t > 60.0 {
+        t = 60.0
+    }
     return (t * p.w.rate) as i32
 }
 
@@ -144,34 +185,33 @@ function plug_set(p: ptr<KDial>, i: i32, v: f64) -> void {
 }
 
 @flow_api
-function plug_note(p: ptr<KDial>, note: i32, vel: f64) -> void {
-    if note < 0 or note > 127 {
-        return
-    }
-    if vel > 0.0 {
-        follow_dials(p)
-        well_strike(p.w, note, vel)
-    } else {
-        well_release(p.w, note)
-    }
-}
-
-# From -1 to 1. All the way is two semitones.
-@flow_api
-function plug_bend(p: ptr<KDial>, amount: f64) -> void {
-    p.w.bend = amount * 2.0
+function plug_on(p: ptr<KDial>, id: i32, channel: i32, note: i32, vel: f64, offset: f64) -> void {
+    follow_dials(p)
+    well_on(p.w, id, channel, note, vel, -1.0, offset)
 }
 
 @flow_api
-function plug_control(p: ptr<KDial>, number: i32, value: i32) -> void {
-    if number == 1 {
-        p.w.wheel = (value as f64) / 127.0
-    } elif number == 64 {
-        well_pedal(p.w, value >= 64)
-    } elif number == 123 {
-        well_all_up(p.w)
-    } elif number == 120 {
-        well_reset(p.w)
+function plug_off(p: ptr<KDial>, id: i32, channel: i32, note: i32, vel: f64) -> void {
+    well_off(p.w, id, channel, note, vel)
+}
+
+@flow_api
+function plug_feel(p: ptr<KDial>, id: i32, channel: i32, note: i32, what: i32, value: f64) -> void {
+    well_feel(p.w, id, channel, note, what, value)
+}
+
+@flow_api
+function plug_midi(p: ptr<KDial>, first: i64, second: i64) -> void {
+    follow_dials(p)
+    well_hear(p.w, notes_take(p.w.m, first, second))
+}
+
+@flow_api
+function plug_time(p: ptr<KDial>, bpm: f64, beats: f64, playing: i32) -> void {
+    p.w.bpm = if bpm >= 10.0 and bpm <= 999.0 { bpm } else { 120.0 }
+    p.w.plays = playing != 0
+    if playing != 0 {
+        p.w.beats = beats
     }
 }
 
@@ -188,10 +228,11 @@ function plug_render(p: ptr<KDial>, left: ptr<f32>, right: ptr<f32>, _side_l: pt
         let mouse: i32 = p.mouse
         if mouse != p.mouse_was {
             if p.mouse_was >= 0 {
-                plug_note(p, p.mouse_was, 0.0)
+                well_release(p.w, p.mouse_was)
             }
             if mouse >= 0 {
-                plug_note(p, mouse, 0.8)
+                follow_dials(p)
+                well_strike(p.w, mouse, 0.8)
             }
             p.mouse_was = mouse
         }
@@ -221,13 +262,15 @@ function plug_state_save(p: ptr<KDial>, out: ptr<f64>) -> void {
     }
 }
 
-# Returns 0 for numbers that are no state of this plugin, and changes nothing then. A state of version
-# 1 sounds as it did.
+# Returns 0 for numbers that are no state of this plugin, and changes nothing then. A state of an older
+# version sounds as it did.
 @flow_api
 function plug_state_load(p: ptr<KDial>, from: ptr<f64>, n: i32) -> i32 {
     let mut dials: i32 = 0
     if n == 1 + DIALS and from[0] == VERSION {
         dials = DIALS
+    } elif n == 1 + SECOND_DIALS and from[0] == 2.0 {
+        dials = SECOND_DIALS
     } elif n == 1 + FIRST_DIALS and from[0] == 1.0 {
         dials = FIRST_DIALS
     } else {
@@ -239,7 +282,7 @@ function plug_state_load(p: ptr<KDial>, from: ptr<f64>, n: i32) -> i32 {
         }
     }
     for i in 0 to DIALS {
-        p.value[i] = if i < dials { from[1 + i] } else { dial_before(i) }
+        p.value[i] = if i < dials { from[1 + i] } else { if dials == FIRST_DIALS { dial_before(i) } else { dial_without(i) } }
     }
     return 1
 }

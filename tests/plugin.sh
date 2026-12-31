@@ -19,7 +19,9 @@ check() {
     MURAL_PLUG_TEST=1 "$here/bin/mural" plugin "$file" "$dir/test" >"$dir/log" 2>&1 || { cat "$dir/log"; return 1; }
     cc -O1 -w -fobjc-arc -I"$here/native/plug/cplug" -o "$dir/plays" "$here/tests/plugin/${example}_test.m" -framework Cocoa || return 1
     cc -O1 -w -fobjc-arc -I"$here/native/plug/cplug" -o "$dir/views" "$here/tests/plugin/views_test.m" -framework Cocoa -framework AudioToolbox || return 1
+    cc -O1 -w -fobjc-arc -I"$here/native/plug/cplug" -o "$dir/notes" "$here/tests/plugin/notes_test.m" -framework Cocoa -framework AudioToolbox -framework CoreMIDI || return 1
     "$dir/plays" "$dir/test/$name.clap" "$5" || return 1
+    "$dir/notes" "$dir/test/$name.vst3" "$dir/test/$name.component" || return 1
     "$dir/views" "$dir/test/$name.vst3" "$dir/test/$name.component" "$3" "$4" || return 1
     "$here/bin/mural" plugin "$file" "$dir/ship" >"$dir/log" 2>&1 || { cat "$dir/log"; return 1; }
     if command -v clap-validator >/dev/null; then

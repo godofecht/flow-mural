@@ -1,0 +1,223 @@
+# Echo and space, after the particles. The echo goes from one side to the other. The space is eight
+# delays that feed each other, each losing a little more of its high end every time round.
+
+extern {
+    function calloc(n: i64, size: i64) -> ptr<void>
+    function free(p: ptr<void>) -> void
+    function pow(x: f64, y: f64) -> f64
+    function exp(x: f64) -> f64
+    function fabs(x: f64) -> f64
+    function tanh(x: f64) -> f64
+}
+
+const LINES: i32 = 8
+const LONGEST: f64 = 2.0
+
+export struct Room {
+    rate: f64,
+    # How much of each is heard, from 0 to 1, the time of the echo in seconds and how much of it
+    # comes back, and the seconds in which the space falls by 60 dB.
+    echo: f64,
+    echo_time: f64,
+    echo_back: f64,
+    space: f64,
+    space_time: f64,
+    # Where the amounts are on the way to the values above, and the time in samples.
+    echo_now: f64,
+    space_now: f64,
+    time_now: f64,
+    l: ptr<f32>,
+    r: ptr<f32>,
+    size: i32,
+    at: i32,
+    soft_l: f64,
+    soft_r: f64,
+    line: ptr<f32>,
+    from: array<i32, 8>,
+    long: array<i32, 8>,
+    spot: array<i32, 8>,
+    soft: array<f64, 8>
+}
+
+export function room_new() -> ptr<Room> {
+    let r: ptr<Room> = calloc(1, sizeof<Room>()) as ptr<Room>
+    r.echo_time = 0.35
+    r.space_time = 2.0
+    return r
+}
+
+function empty(r: ptr<Room>) -> void {
+    free(r.l as ptr<void>)
+    free(r.r as ptr<void>)
+    free(r.line as ptr<void>)
+}
+
+export function room_free(r: ptr<Room>) -> void {
+    empty(r)
+    free(r as ptr<void>)
+}
+
+# A new sample rate, while no sound is being made. It starts out silent.
+export function room_rate(r: ptr<Room>, rate: f64) -> void {
+    if r.size > 0 {
+        empty(r)
+    }
+    r.rate = rate
+    r.size = (rate * (LONGEST + 0.01)) as i32 + 4
+    r.l = calloc(r.size as i64, 4) as ptr<f32>
+    r.r = calloc(r.size as i64, 4) as ptr<f32>
+    r.at = 0
+    # In milliseconds, with no common measure.
+    let ms: array<f64, 8> = [29.71, 37.13, 41.11, 43.73, 53.39, 59.93, 67.31, 73.19]
+    let mut all: i32 = 0
+    for i in 0 to LINES {
+        r.from[i] = all
+        r.long[i] = (ms[i] * rate / 1000.0) as i32
+        r.spot[i] = 0
+        r.soft[i] = 0.0
+        all = all + r.long[i]
+    }
+    r.line = calloc(all as i64, 4) as ptr<f32>
+    r.echo_now = 0.0
+    r.space_now = 0.0
+    r.time_now = -1.0
+    r.soft_l = 0.0
+    r.soft_r = 0.0
+}
+
+function wipe_echo(r: ptr<Room>) -> void {
+    for i in 0 to r.size {
+        r.l[i] = 0.0 as f32
+        r.r[i] = 0.0 as f32
+    }
+    r.soft_l = 0.0
+    r.soft_r = 0.0
+    r.echo_now = 0.0
+    r.time_now = -1.0
+}
+
+function wipe_space(r: ptr<Room>) -> void {
+    for i in 0 to r.from[7] + r.long[7] {
+        r.line[i] = 0.0 as f32
+    }
+    for i in 0 to LINES {
+        r.soft[i] = 0.0
+    }
+    r.space_now = 0.0
+}
+
+export function room_clear(r: ptr<Room>) -> void {
+    wipe_echo(r)
+    wipe_space(r)
+}
+
+# What is too small to hear is nothing, so silence comes.
+function small(x: f64) -> f64 {
+    return if x < 0.0000001 and x > -0.0000001 { 0.0 } else { x }
+}
+
+function near(goal: f64, now: f64, by: f64) -> f64 {
+    let off: f64 = goal - now
+    return if fabs(off) < 0.00001 { goal } else { now + off * by }
+}
+
+# Bends what is louder than 0.7 so that it stays within 1.
+function hold(x: f64) -> f64 {
+    let a: f64 = fabs(x)
+    if a <= 0.7 {
+        return x
+    }
+    let y: f64 = 0.7 + 0.3 * tanh((a - 0.7) / 0.3)
+    return if x < 0.0 { -y } else { y }
+}
+
+export function room_run(r: ptr<Room>, left: ptr<f64>, right: ptr<f64>, frames: i32) -> void {
+    if r.echo <= 0.0 and r.echo_now <= 0.0 and r.space <= 0.0 and r.space_now <= 0.0 {
+        return
+    }
+    let slow: f64 = 1.0 - exp(-120.0 / r.rate)
+    let glide: f64 = 1.0 - exp(-12.0 / r.rate)
+    # A pole near 5 kHz for the echo and 7 kHz for the space.
+    let dull: f64 = 1.0 - exp(-31000.0 / r.rate)
+    let dim: f64 = 1.0 - exp(-44000.0 / r.rate)
+    let mut goal: f64 = r.echo_time * r.rate
+    if goal > LONGEST * r.rate {
+        goal = LONGEST * r.rate
+    }
+    if goal < 8.0 {
+        goal = 8.0
+    }
+    if r.time_now < 0.0 {
+        r.time_now = goal
+    }
+    let echoes: bool = r.echo > 0.0 or r.echo_now > 0.0
+    let spacious: bool = r.space > 0.0 or r.space_now > 0.0
+    let mut lose: array<f64, 8> = [0.0; 8]
+    for i in 0 to LINES {
+        lose[i] = pow(10.0, -3.0 * (r.long[i] as f64) / (r.rate * r.space_time))
+    }
+    for i in 0 to frames {
+        let mut l: f64 = left[i]
+        let mut q: f64 = right[i]
+        r.echo_now = near(r.echo, r.echo_now, slow)
+        r.space_now = near(r.space, r.space_now, slow)
+        if echoes {
+            r.time_now = r.time_now + (goal - r.time_now) * glide
+            let mut back: f64 = (r.at as f64) - r.time_now
+            if back < 0.0 {
+                back = back + (r.size as f64)
+            }
+            let mut n: i32 = back as i32
+            let part: f64 = back - (n as f64)
+            if n >= r.size {
+                n = 0
+            }
+            let next: i32 = if n + 1 >= r.size { 0 } else { n + 1 }
+            let el: f64 = (r.l[n] as f64) * (1.0 - part) + (r.l[next] as f64) * part
+            let er: f64 = (r.r[n] as f64) * (1.0 - part) + (r.r[next] as f64) * part
+            r.soft_l = small(r.soft_l + (el - r.soft_l) * dull)
+            r.soft_r = small(r.soft_r + (er - r.soft_r) * dull)
+            r.l[r.at] = small(0.5 * (l + q) + r.echo_back * r.soft_r) as f32
+            r.r[r.at] = small(r.echo_back * r.soft_l) as f32
+            r.at = if r.at + 1 >= r.size { 0 } else { r.at + 1 }
+            l = l + r.soft_l * r.echo_now
+            q = q + r.soft_r * r.echo_now
+        }
+        if spacious {
+            let mut sum: f64 = 0.0
+            let mut wl: f64 = 0.0
+            let mut wr: f64 = 0.0
+            for n in 0 to LINES {
+                let got: f64 = r.line[r.from[n] + r.spot[n]] as f64
+                r.soft[n] = small(r.soft[n] + (got - r.soft[n]) * dim)
+                sum = sum + r.soft[n] * lose[n]
+                if (n & 1) == 0 {
+                    wl = wl + (if (n & 2) == 0 { got } else { -got })
+                } else {
+                    wr = wr + (if (n & 2) == 0 { got } else { -got })
+                }
+            }
+            for n in 0 to LINES {
+                # Each gets its own back less a quarter of them all, which keeps the energy.
+                let own: f64 = r.soft[n] * lose[n] - 0.25 * sum
+                r.line[r.from[n] + r.spot[n]] = small(own + 0.5 * (if (n & 1) == 0 { l } else { q })) as f32
+                r.spot[n] = if r.spot[n] + 1 >= r.long[n] { 0 } else { r.spot[n] + 1 }
+            }
+            l = l * (1.0 - 0.4 * r.space_now) + wl * 0.6 * r.space_now
+            q = q * (1.0 - 0.4 * r.space_now) + wr * 0.6 * r.space_now
+        }
+        let mut wet: f64 = 20.0 * (r.echo_now + r.space_now)
+        if wet > 1.0 {
+            wet = 1.0
+        }
+        left[i] = l + (hold(l) - l) * wet
+        right[i] = q + (hold(q) - q) * wet
+    }
+    # Turned off, they forget what they held.
+    if echoes and r.echo <= 0.0 and r.echo_now <= 0.0 {
+        wipe_echo(r)
+    }
+    if spacious and r.space <= 0.0 and r.space_now <= 0.0 {
+        wipe_space(r)
+    }
+}

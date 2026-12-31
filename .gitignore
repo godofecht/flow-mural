@@ -2,3 +2,4 @@ build/
 *.ppm
 flow_packages/
 out/
+.flow_test_*
